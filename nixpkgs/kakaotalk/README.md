@@ -78,6 +78,22 @@ settings) leaves it running but hidden. In both cases launching `kakaotalk`
 again restores the main window: a new instance is started, or the single
 running instance shows its hidden window again.
 
+### 7. Minimized Windows (Wine 11.8 or newer)
+When KakaoTalk closes to the notification area it minimizes its main window the
+way a Windows application does: the window is moved to `(-32000,-32000)`, shrunk
+to `160x31` and given `WS_MINIMIZE`. Wine 11.0's Wayland driver did not forward
+that state to the compositor and did not restore the window when the compositor
+activated it, so the minimized window stayed on screen as a blank `160x31`
+rectangle that also took the focus when the ChromeOS shelf icon was clicked,
+instead of restoring the main window (Wine bug 59577).
+
+The launcher therefore builds against `wineWow64Packages.unstable`, which is
+Wine 11.21. The fix is the upstream pair "winewayland: Handle WS_MINIMIZE to
+suppress incorrect state transitions" and "winewayland: Restore minimized
+windows when compositor sends configure", released in Wine 11.8. Keep the
+launcher on Wine 11.8 or newer; `wineWow64Packages.stable` (11.0) reintroduces
+the stray window.
+
 ---
 
 ## Local Usage

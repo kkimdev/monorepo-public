@@ -19,8 +19,15 @@ let
     hash = "sha256-0N1j/BFQCtpUN3mnO8PRMpB5Xaf3Ozh7bqX+ME8kTZk=";
   };
 
-  # Use wineWow64Packages.stable by default if available, otherwise fallback to wine
-  wine = wineWow64Packages.stable;
+  # Wine 11.0 (nixpkgs "stable") leaves windows minimized by the application
+  # visible: winewayland neither tells the compositor the toplevel is minimized
+  # nor restores it when the compositor activates it. KakaoTalk minimizes its
+  # main window to the notification area, so on ChromeOS the minimized window
+  # showed up as a blank 160x31 rectangle that stole focus from the shelf icon
+  # (Wine bug 59577). Fixed upstream in 11.8 by "winewayland: Handle
+  # WS_MINIMIZE..." and "...Restore minimized windows when compositor sends
+  # configure", which nixpkgs only ships in the unstable release (11.21).
+  wine = wineWow64Packages.unstable;
 
   runner = replaceVars ./kakaotalk-runner {
     inherit wine nanum bash curl osslsigncode;
