@@ -218,11 +218,13 @@ notice that the machine drifted, and to date an incident ("openssl moved to
 - Desktop apps come from maintained sources: OpenAI's official Linux ChatGPT
   (Codex) app and the Antigravity app from llm-agents, the Antigravity IDE from
   nixpkgs. Small `wrapApp` wrappers add what Crostini needs: `NIXOS_OZONE_WL=1`
-  so ChatGPT runs on Wayland (under X11 the wayland-first `GTK_IM_MODULE`
-  crashes it on first text input), `CHROME_BIN` pointing Antigravity's browser
-  agent at the installed Chromium, and the IDE's existing data directory
-  `~/.antigravity-ide`. Desktop entries run binaries by name, so they use the
-  wrappers.
+  so ChatGPT and VS Code run on Wayland (under X11 the wayland-first
+  `GTK_IM_MODULE` crashes ChatGPT on first text input, and an X11 client's
+  selection never reaches the ChromeOS clipboard; on Wayland sommelier-rs
+  proxies the clipboard and its UTF-8 and UTF-16 types both verify),
+  `CHROME_BIN` pointing Antigravity's browser agent at the installed Chromium,
+  and the IDE's existing data directory `~/.antigravity-ide`. Desktop entries
+  run binaries by name, so they use the wrappers.
 
 ## Workarounds
 

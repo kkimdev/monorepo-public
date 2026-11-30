@@ -21,6 +21,13 @@
     "check": { "type": "manual" }
   },
   {
+    "id": "vscode-wayland",
+    "where": "home.nix vscodeWayland (NIXOS_OZONE_WL=1 in its wrapper)",
+    "why": "VS Code is an Electron app and starts on X11 unless NIXOS_OZONE_WL is set; a selection owned by an X11 client inside Xwayland never reaches the ChromeOS clipboard, so copied text could not be pasted into ChromeOS.",
+    "removeWhen": "sommelier-x forwards X11 selections to the ChromeOS clipboard, or VS Code selects Wayland under sommelier-rs by default",
+    "check": { "type": "manual" }
+  },
+  {
     "id": "zplug-perl",
     "where": "home.nix perl in home.packages",
     "why": "zplug strips ANSI escapes with perl; project Nix shells may drop /usr/bin from PATH.",

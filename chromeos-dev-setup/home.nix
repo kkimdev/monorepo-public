@@ -54,6 +54,11 @@ let
   # The launcher picks Wayland only with NIXOS_OZONE_WL; under X11 the
   # wayland-first GTK_IM_MODULE below crashes it on the first text input.
   chatgptWayland = wrapApp llmAgentsPkgs.chatgpt "chatgpt" "--set NIXOS_OZONE_WL 1";
+  # VS Code on Wayland: a selection owned by an X11 client inside Xwayland does
+  # not reach the ChromeOS clipboard, while a Wayland client is proxied by
+  # sommelier-rs. Its clipboard is correct there (UTF-8 and UTF-16 types both
+  # verified) and the ChromeOS IME works through text-input-v3.
+  vscodeWayland = wrapApp pkgs.vscode "code" "--set NIXOS_OZONE_WL 1";
 
   # Display and input environment for login shells and for apps the ChromeOS
   # launcher starts through cros-garcon.
@@ -184,7 +189,7 @@ in
       kakaotalk-bin
 
       # Coding
-      vscode
+      vscodeWayland
       # Orca's skill updater spawns npx outside project development shells.
       nodejs
       openspecCli
