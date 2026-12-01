@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import quote
 
 
 TESTS = Path(__file__).resolve().parent
@@ -208,7 +209,7 @@ if name == "apt-get" and "-s" in args:
         print(f"Inst {package} [1.0] (1.1 Debian-Security:trixie-security [amd64])")
     sys.exit(0)
 
-if name in {"systemctl", "apt-get"}:
+if name in {"systemctl", "apt-get", "garcon"}:
     sys.exit(0)
 
 raise SystemExit("unexpected stub command: " + name)
@@ -285,7 +286,7 @@ class CrosTestCase(unittest.TestCase):
         for name in (
             "sudo", "apt-get", "dpkg-deb", "dpkg-query", "systemctl", "curl",
             "determinate-nixd", "gh", "nix", "nix-collect-garbage",
-            "find", "rm", "git",
+            "find", "rm", "git", "garcon",
         ):
             (self.bin / name).symlink_to(driver)
 
@@ -472,7 +473,10 @@ class Dispatch(CrosTestCase):
         listed = self.run_cros("__commands")
         self.assertEqual(listed.returncode, 0, self.output(listed))
         names = [line.split(":", 1)[0] for line in listed.stdout.splitlines()]
-        self.assertEqual(names, ["sync", "apply", "check", "audit", "bump", "publish", "clean", "reset"])
+        self.assertEqual(
+            names,
+            ["sync", "apply", "check", "audit", "bump", "publish", "clean", "reset", "browse"],
+        )
         self.assertTrue(all(line.split(":", 1)[1] for line in listed.stdout.splitlines()))
         usage = self.run_cros("--help").stdout
         for name in names:
@@ -485,6 +489,41 @@ class Dispatch(CrosTestCase):
         self.assertEqual(result.returncode, 1, self.output(result))
         self.assertIn("unknown command: frobnicate", result.stderr)
         self.assertIn("Usage: cros", result.stderr)
+
+
+class Browse(CrosTestCase):
+    def browse_environment(self):
+        return {**self.environment, "CROS_GARCON": str(self.bin / "garcon")}
+
+    def test_folder_is_sent_to_garcon_as_an_encoded_file_url(self):
+        folder = self.home / "work dir" / "100%"
+        folder.mkdir(parents=True)
+        result = self.run_cros("browse", str(folder / ".." / "100%"),
+                               environment=self.browse_environment())
+        self.assertEqual(result.returncode, 0, self.output(result))
+        expected = quote(str(folder.resolve()), safe="/")
+        self.assertEqual(self.argvs(), [["garcon", "--client", "--url", f"file://{expected}"]])
+        self.assertIn("work%20dir/100%25", expected)
+
+    def test_defaults_to_the_current_folder(self):
+        result = self.run_cros("browse", environment=self.browse_environment())
+        self.assertEqual(result.returncode, 0, self.output(result))
+        expected = quote(str(self.root.resolve()), safe="/")
+        self.assertEqual(self.argvs(), [["garcon", "--client", "--url", f"file://{expected}"]])
+
+    def test_missing_folder_is_refused_without_calling_garcon(self):
+        result = self.run_cros("browse", str(self.root / "missing"),
+                               environment=self.browse_environment())
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn("no such folder", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_more_than_one_path_is_refused(self):
+        result = self.run_cros("browse", str(self.home), str(self.home),
+                               environment=self.browse_environment())
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertIn("takes at most one path", result.stderr)
+        self.assertEqual(self.calls(), [])
 
 
 class ResolveCheckout(CrosTestCase):

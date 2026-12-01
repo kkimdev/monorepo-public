@@ -14,6 +14,8 @@ readonly KEEP_GENERATIONS_DAYS=14
 readonly MULTIARCH_LIB=/usr/lib/x86_64-linux-gnu
 # Home Manager's non-NixOS GPU setup links /run/opengl-driver through this file.
 readonly GPU_DRIVERS_CONF="${CROS_GPU_DRIVERS_CONF:-/etc/tmpfiles.d/non-nixos-gpu.conf}"
+# The guest-to-host client that ChromeOS installs in Crostini (`cros browse`).
+readonly GARCON="${CROS_GARCON:-/opt/google/cros-containers/bin/garcon}"
 readonly HM_PROFILE="$HOME/.local/state/nix/profiles/home-manager"
 readonly NIX_FLAGS=(--accept-flake-config)
 # Desktop session units; `cros reset --hard` restarts these, earlyoom keeps running.
@@ -36,6 +38,7 @@ readonly COMMANDS=(
   "publish||Maintainer: push bump commits to main, releasing them to all."
   "clean||Delete generations over 14 days old, collect garbage, optimise."
   "reset|[--hard]|Start stopped desktop services; --hard restarts them."
+  "browse|[path]|Open a folder in the ChromeOS browser (default: current folder)."
 )
 
 usage() {
@@ -695,6 +698,20 @@ start_desktop_services() {
   ((${#units[@]} > 0)) || return 0
   systemctl --user reset-failed "${units[@]}"
   systemctl --user start "${units[@]}"
+}
+
+# ---------------------------------------------------------------- browse
+# Hands a folder to the host through garcon's OpenUrl. The ChromeOS browser
+# lists it; the Files app cannot be opened at a folder from here.
+
+cmd_browse() {
+  (($# <= 1)) || die "browse takes at most one path"
+  local path encoded
+  path="$(realpath -e -- "${1:-$PWD}")" || die "no such folder: ${1:-$PWD}"
+  # Percent-encode for a file:// URL, keeping the slashes.
+  encoded="$(jq -rn --arg path "$path" '$path | @uri' | sed 's|%2F|/|g')"
+  [[ -x "$GARCON" ]] || die "garcon not found at $GARCON; run this inside Crostini"
+  "$GARCON" --client --url "file://$encoded"
 }
 
 main() {

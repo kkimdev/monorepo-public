@@ -23,4 +23,7 @@ case $words[1] in
   bump)
     _message 'flake input names (default: every input)'
     ;;
+  browse)
+    _arguments '1:folder:_files -/'
+    ;;
 esac
