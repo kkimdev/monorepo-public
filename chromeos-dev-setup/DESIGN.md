@@ -29,7 +29,6 @@ chromeos-dev-setup/
   cros/               the `cros` CLI and its zsh completion (Nix package,
                       installed by Home Manager)
   system/             local Debian package `cros-dev-system`
-  codex-wrapper       Codex model-policy wrapper (installed by Home Manager)
   patch-orca.py       Orca desktop-identity patch
   workarounds.json    upstream workarounds and their removal conditions
   tests/

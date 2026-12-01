@@ -81,8 +81,7 @@ let
   sessionPathPrefix = lib.concatStringsSep ":"
     (config.home.sessionPath ++ [ "${config.home.profileDirectory}/bin" ]);
   # Shells re-prepend it after the system Nix scripts (/etc/bash.bashrc,
-  # /etc/zshrc) put the Nix profile first, so ~/.local/bin wrappers such as
-  # codex win over the profile's binaries.
+  # /etc/zshrc) put the Nix profile first, preserving user PATH priorities.
   prependSessionPath = ''export PATH="${sessionPathPrefix}:$PATH"'';
 
   flakeNixConfig = (import ./flake.nix).nixConfig;
@@ -591,11 +590,6 @@ in
   };
 
   home.file = {
-    # Applies the default model policy before every Codex launch.
-    ".local/bin/codex" = {
-      source = ./codex-wrapper;
-    };
-
     ".inputrc".text = ''
       set show-all-if-ambiguous on
     '';
