@@ -505,6 +505,28 @@ class Browse(CrosTestCase):
         self.assertEqual(self.argvs(), [["garcon", "--client", "--url", f"file://{expected}"]])
         self.assertIn("work%20dir/100%25", expected)
 
+    def test_my_files_under_the_shared_mount_is_sent_as_the_host_name(self):
+        shared = self.root / "shared"
+        downloads = shared / "MyFiles" / "Downloads"
+        downloads.mkdir(parents=True)
+        environment = {**self.browse_environment(), "CROS_SHARED_ROOT": str(shared)}
+        result = self.run_cros("browse", str(downloads), environment=environment)
+        self.assertEqual(result.returncode, 0, self.output(result))
+        self.assertEqual(
+            self.argvs(),
+            [["garcon", "--client", "--url", "file:///mnt/chromeos/MyFiles/Downloads"]],
+        )
+
+    def test_other_shared_folders_are_passed_through_unchanged(self):
+        shared = self.root / "shared"
+        other = shared / "LinuxFiles" / "workspaces"
+        other.mkdir(parents=True)
+        environment = {**self.browse_environment(), "CROS_SHARED_ROOT": str(shared)}
+        result = self.run_cros("browse", str(other), environment=environment)
+        self.assertEqual(result.returncode, 0, self.output(result))
+        expected = quote(str(other.resolve()), safe="/")
+        self.assertEqual(self.argvs(), [["garcon", "--client", "--url", f"file://{expected}"]])
+
     def test_defaults_to_the_current_folder(self):
         result = self.run_cros("browse", environment=self.browse_environment())
         self.assertEqual(result.returncode, 0, self.output(result))

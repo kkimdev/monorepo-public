@@ -148,7 +148,7 @@ has read the whole script before any command can read the piped stdin.
 | `cros publish` | Maintainer: requires a clean `main` that is ahead of and descends from `origin/main`; push. |
 | `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. |
 | `cros reset [--hard]` | Start inactive desktop services; `--hard` restarts them (closes GUI apps). |
-| `cros browse [dir]` | Resolve `dir` (default: current folder) to an absolute path and send it as a `file://` URL to the host through `garcon --client --url`. The ChromeOS browser lists the folder. The Files app cannot be opened at a folder this way: the host rejects `chrome://` and `chrome-extension://` URLs, and `--selectfile` only opens a picker. |
+| `cros browse [dir]` | Resolve `dir` (default: current folder) to an absolute path and send it as a `file://` URL to the host through `garcon --client --url`. The ChromeOS browser lists the folder. The Files app cannot be opened at a folder this way: the host rejects `chrome://` and `chrome-extension://` URLs, and `--selectfile` only opens a picker. Paths under `/mnt/shared/MyFiles` are sent as `/mnt/chromeos/MyFiles/...`, the host's name for My files: a marker file written under the guest path appeared in the host's Downloads picker. The host cannot map other `/mnt/shared` folders (the guest's `/mnt/shared/LinuxFiles` is not the home folder), so they are refused with the host's error. |
 
 One table in `cros.bash` lists the commands; `cros --help`, dispatch, and the
 zsh completion (`cros/_cros`, via `cros __commands`) all read it. `--help`

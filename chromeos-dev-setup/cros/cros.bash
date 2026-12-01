@@ -16,6 +16,8 @@ readonly MULTIARCH_LIB=/usr/lib/x86_64-linux-gnu
 readonly GPU_DRIVERS_CONF="${CROS_GPU_DRIVERS_CONF:-/etc/tmpfiles.d/non-nixos-gpu.conf}"
 # The guest-to-host client that ChromeOS installs in Crostini (`cros browse`).
 readonly GARCON="${CROS_GARCON:-/opt/google/cros-containers/bin/garcon}"
+# ChromeOS's shared folders as this guest sees them (9p mount of the host).
+readonly SHARED_ROOT="${CROS_SHARED_ROOT:-/mnt/shared}"
 readonly HM_PROFILE="$HOME/.local/state/nix/profiles/home-manager"
 readonly NIX_FLAGS=(--accept-flake-config)
 # Desktop session units; `cros reset --hard` restarts these, earlyoom keeps running.
@@ -708,6 +710,14 @@ cmd_browse() {
   (($# <= 1)) || die "browse takes at most one path"
   local path encoded
   path="$(realpath -e -- "${1:-$PWD}")" || die "no such folder: ${1:-$PWD}"
+  # The host names its My files folder /mnt/chromeos/MyFiles, which the guest
+  # sees as $SHARED_ROOT/MyFiles (checked: the same folder, see DESIGN.md).
+  # Only that folder is rewritten; the host refuses paths it cannot map.
+  case "$path" in
+    "$SHARED_ROOT/MyFiles" | "$SHARED_ROOT/MyFiles"/*)
+      path="/mnt/chromeos/MyFiles${path#"$SHARED_ROOT/MyFiles"}"
+      ;;
+  esac
   # Percent-encode for a file:// URL, keeping the slashes.
   encoded="$(jq -rn --arg path "$path" '$path | @uri' | sed 's|%2F|/|g')"
   [[ -x "$GARCON" ]] || die "garcon not found at $GARCON; run this inside Crostini"
