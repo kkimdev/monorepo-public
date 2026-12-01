@@ -85,6 +85,13 @@ The setup does not manage your Git identity; set it once with
 `git config --global user.name "…"` and `git config --global user.email "…"`.
 New files must be added to Git (`git add`) before Nix can see them.
 
+Codex reads its defaults from `~/.codex/config.toml`. The standalone
+[`codex-wrapper`](../misc/codex-wrapper) is available for users who want to
+restore a preferred model and reasoning effort before each launch. To opt in,
+run `install -Dm755 misc/codex-wrapper ~/.local/bin/codex` from the repository
+root. The wrapper reads `~/.config/codex-wrapper/default-model.toml` and
+initializes it from Codex's current defaults on first use if both values exist.
+
 `cros audit` is the "is anything wrong without a build telling me?" command. It
 reads only local data, and prints two status lines with `no findings` when all
 is well; it exits 1 when it reports something, so a timer can call it:
