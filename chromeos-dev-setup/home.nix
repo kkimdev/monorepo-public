@@ -364,6 +364,9 @@ in
       "x-scheme-handler/https" = [ "garcon_host_browser.desktop" ];
       "x-scheme-handler/about" = [ "garcon_host_browser.desktop" ];
       "x-scheme-handler/unknown" = [ "garcon_host_browser.desktop" ];
+      # Folders open in VS Code; without this, the first desktop entry that
+      # lists inode/directory (Antigravity IDE) wins.
+      "inode/directory" = [ "code.desktop" ];
     };
   };
 
