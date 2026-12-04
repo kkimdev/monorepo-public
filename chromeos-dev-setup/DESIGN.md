@@ -30,6 +30,7 @@ chromeos-dev-setup/
                       installed by Home Manager)
   system/             local Debian package `cros-dev-system`
   patch-orca.py       Orca desktop-identity patch
+  memory-recorder.py  per-cgroup memory recorder (user service)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
 nixpkgs/kakaotalk/    referenced by relative path
@@ -226,6 +227,37 @@ notice that the machine drifted, and to date an incident ("openssl moved to
   and the IDE's existing data directory `~/.antigravity-ide`. Desktop entries
   run binaries by name, so they use the wrappers.
 
+## Memory
+
+Memory incidents on 2026-12-05 ended in VM stops while earlyoom killed
+processes that were not the cause. The cause was concurrent work with no shared
+budget (agent-launched QEMU labs, the CI runner VM, unbounded Nix builds,
+per-worktree Bazel servers), on a guest whose usable memory the host changes
+through virtio-balloon. The plan, in phases:
+
+0. Observe (current). `memory-recorder` writes one JSON line every 10 s to
+   `~/.local/state/memory-recorder/<date>.jsonl`: memory, anon, file, shmem and
+   PSI per unit cgroup under `user@<uid>.service` and in `system.slice`, global
+   PSI, MemAvailable, balloon size, and the five largest process trees
+   (session and cgroup) with their command lines. A file rather than the
+   journal: each line is fsynced, while journald syncs ordinary messages every
+   5 minutes and an abrupt VM stop loses the minutes that matter; it also keeps
+   about 40 MB a day out of the shared journal quota. Finished days are gzipped
+   and kept 14 days. earlyoom stays as a stopgap with only its thresholds and
+   `--ignore-root-user`: no `MemoryMax` (slab from scanning `/proc` is charged
+   to it, and the limit killed it six times mid-incident), no sandboxing (in a
+   user unit it implies a user namespace, where root and nixbld appear as
+   nobody and earlyoom looped on EPERM against Nix builds), and no
+   `--prefer`/`--avoid` (comm names are truncated or renamed by Nix wrappers,
+   and +300 outweighed size).
+1. Cap the causes: lab parallelism and VM sizes, Nix `max-jobs`/`cores`, and
+   launchers that start heavy work in `background-*.slice` scopes.
+2. Isolate: `background.slice` gets `MemoryHigh`/`MemoryMax` and
+   systemd-oomd `ManagedOOMMemoryPressure=kill`, so kills happen only inside
+   the batch tier; earlyoom is removed. Limits come from phase 0 data.
+3. Only if the interactive tier still runs out: a ranking daemon (size, recent
+   growth, idleness) run log-only against recorded incidents first.
+
 ## Workarounds
 
 `workarounds.json` lists each upstream workaround with its location, reason,
@@ -262,6 +294,7 @@ A full Home Manager build is out of scope for hosted runners.
 | home-manager source | flake input | `pkgs.home-manager` (CLI only, no module tree, and months behind the input) |
 | nix-index-database source | flake input | nixpkgs (unavailable: it is per-revision index data, not a package); `nix-index --build` locally (hours and large memory) |
 | Debian upgrades | `setup.bash` once, then `cros sync` (manual), with security and updates suites | `unattended-upgrades` (security only, or everything) |
+| Memory pressure | phase 0: record per cgroup, earlyoom stopgap without name lists; later a budgeted `background.slice` with systemd-oomd (see Memory) | earlyoom name lists (`--prefer`/`--avoid`); systemd-oomd over all of `user@`/`app.slice` (one Orca scope holds every agent); `below` (aborts when run as a user: it needs root for BPF and `/proc`) |
 | Reminders | in `cros` output only | shell start, prompt, desktop notifications |
 | CI | tests + pure eval + deb build | full build; none |
 | W1 trusted-users | ensured in code | note only |

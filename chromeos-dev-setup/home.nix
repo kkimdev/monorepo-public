@@ -256,21 +256,39 @@ in
     };
   };
 
-  # Keep an independent, memory-only emergency shield for the user session.
-  # This is intentionally process-level: it does not require every agent to
-  # launch compilers through a wrapper. PSI-aware policy remains the job of
-  # the Crostini monitor; earlyoom is only the final memory fallback.
+  # Memory: phase 0 of the plan in DESIGN.md ("Memory"). earlyoom is a stopgap
+  # until batch work runs in a budgeted background.slice; it acts on memory
+  # alone and picks by size. It has no MemoryMax (scanning /proc charges slab to
+  # its cgroup, and the limit killed it mid-incident) and no sandboxing option:
+  # in a user unit those imply a user namespace, where root and nixbld show as
+  # nobody, so --ignore-root-user stops working.
   systemd.user.services.earlyoom = {
     Unit = {
       Description = "Early OOM emergency shield";
     };
     Service = {
-      ExecStart = "${pkgs.earlyoom}/bin/earlyoom -m 8,4 -s 100 -r 60 --ignore-root-user --avoid=(^|/)(systemd|init|dbus-daemon|garcon|cros-garcon|sommelier|sommelier-rs|earlyoom)$ --prefer=(^|/)(rustc|clang|clang[+][+]|cc1|cc1plus|cargo|bazel|java)([[:space:]]|$)";
+      ExecStart = "${pkgs.earlyoom}/bin/earlyoom -m 8,4 -s 100 -r 60 --ignore-root-user";
       Restart = "always";
       RestartSec = "5s";
-      MemoryMax = "50M";
       NoNewPrivileges = true;
-      PrivateTmp = true;
+    };
+    Install = {
+      WantedBy = [ "default.target" ];
+    };
+  };
+
+  # Records per-cgroup memory, pressure, balloon size and the largest process
+  # trees every 10 s to ~/.local/state/memory-recorder (format: the script's
+  # docstring), so incidents can be replayed. One Python process that never
+  # forks; no MemoryMax, which would end the record exactly when it matters.
+  systemd.user.services.memory-recorder = {
+    Unit = {
+      Description = "Per-cgroup memory recorder";
+    };
+    Service = {
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./memory-recorder.py}";
+      Restart = "always";
+      RestartSec = "5s";
     };
     Install = {
       WantedBy = [ "default.target" ];
