@@ -31,6 +31,7 @@ SESSION_UNITS = [
     "sommelier-rs.service",
     "cros-garcon.service",
 ]
+BACKGROUND_UNITS = ["earlyoom.service", "memory-recorder.service"]
 
 
 def find_jq():
@@ -756,8 +757,8 @@ class Apply(CrosTestCase):
         systemctl = [argv for argv in self.argvs() if argv[0] == "systemctl" and "show" not in argv]
         self.assertEqual(systemctl, [
             ["systemctl", "--user", "daemon-reload"],
-            ["systemctl", "--user", "reset-failed", "earlyoom.service", *SESSION_UNITS],
-            ["systemctl", "--user", "start", "earlyoom.service", *SESSION_UNITS],
+            ["systemctl", "--user", "reset-failed", *BACKGROUND_UNITS, *SESSION_UNITS],
+            ["systemctl", "--user", "start", *BACKGROUND_UNITS, *SESSION_UNITS],
         ])
 
     def test_failed_apply_keeps_following_the_previous_checkout(self):
@@ -828,7 +829,7 @@ class Apply(CrosTestCase):
         self.assertEqual(result.returncode, 0, self.output(result))
         present = [u for u in SESSION_UNITS if u not in ("atuin-daemon.service", "sommelier-x@1.service")]
         systemctl = [argv for argv in self.argvs() if argv[0] == "systemctl" and "show" not in argv]
-        self.assertEqual(systemctl[-1], ["systemctl", "--user", "start", "earlyoom.service", *present])
+        self.assertEqual(systemctl[-1], ["systemctl", "--user", "start", *BACKGROUND_UNITS, *present])
 
     def test_unknown_apply_option_is_refused(self):
         result = self.apply("--frobnicate")
@@ -1315,8 +1316,8 @@ class Reset(CrosTestCase):
             [argv for argv in self.argvs() if argv[0] == "systemctl" and "show" not in argv],
             [
                 ["systemctl", "--user", "daemon-reload"],
-                ["systemctl", "--user", "reset-failed", "earlyoom.service", *SESSION_UNITS],
-                ["systemctl", "--user", "start", "earlyoom.service", *SESSION_UNITS],
+                ["systemctl", "--user", "reset-failed", *BACKGROUND_UNITS, *SESSION_UNITS],
+                ["systemctl", "--user", "start", *BACKGROUND_UNITS, *SESSION_UNITS],
             ],
         )
         self.assertEqual(self.matching(lambda a: a[0] == "rm"), [])
@@ -1328,8 +1329,8 @@ class Reset(CrosTestCase):
         self.assertEqual(systemctl, [
             ["systemctl", "--user", "stop", *SESSION_UNITS],
             ["systemctl", "--user", "daemon-reload"],
-            ["systemctl", "--user", "reset-failed", "earlyoom.service", *SESSION_UNITS],
-            ["systemctl", "--user", "start", "earlyoom.service", *SESSION_UNITS],
+            ["systemctl", "--user", "reset-failed", *BACKGROUND_UNITS, *SESSION_UNITS],
+            ["systemctl", "--user", "start", *BACKGROUND_UNITS, *SESSION_UNITS],
         ])
         removals = [argv for argv in self.argvs() if argv[0] == "rm"]
         self.assertEqual(len(removals), 1)

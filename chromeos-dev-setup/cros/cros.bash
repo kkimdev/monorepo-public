@@ -20,8 +20,10 @@ readonly GARCON="${CROS_GARCON:-/opt/google/cros-containers/bin/garcon}"
 readonly SHARED_ROOT="${CROS_SHARED_ROOT:-/mnt/shared}"
 readonly HM_PROFILE="$HOME/.local/state/nix/profiles/home-manager"
 readonly NIX_FLAGS=(--accept-flake-config)
-# Desktop session units; `cros reset --hard` restarts these, earlyoom keeps running.
+# Desktop session units; `cros reset --hard` restarts these.
 readonly SESSION_UNITS=(atuin-daemon.service sommelier@0.service sommelier@1.service sommelier-x@0.service sommelier-x@1.service sommelier-rs.service cros-garcon.service)
+# Background user units; `cros reset` starts them when stopped and never restarts them.
+readonly BACKGROUND_UNITS=(earlyoom.service memory-recorder.service)
 
 log() { printf 'cros: %s\n' "$*" >&2; }
 die() {
@@ -696,7 +698,7 @@ start_desktop_services() {
   local units
   log "starting inactive desktop services"
   systemctl --user daemon-reload
-  mapfile -t units < <(loaded_units earlyoom.service "${SESSION_UNITS[@]}")
+  mapfile -t units < <(loaded_units "${BACKGROUND_UNITS[@]}" "${SESSION_UNITS[@]}")
   ((${#units[@]} > 0)) || return 0
   systemctl --user reset-failed "${units[@]}"
   systemctl --user start "${units[@]}"
