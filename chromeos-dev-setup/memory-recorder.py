@@ -20,9 +20,12 @@ Record fields (sizes in MiB, PSI avg10 in percent):
            whose parent is outside it. Fields: pid, comm, cmd, cg, start
            (Unix time), rss, n (process count), big ([pid, comm, rss] of the
            largest member when that is not the root)
+  late     milliseconds this sample started after its scheduled time because
+           the previous one overran the interval; absent when on time
 
 The process never forks and holds little memory, so it keeps sampling under
-pressure. A failed sample is reported on stderr and the loop continues.
+pressure. A failed sample is reported on stderr and the loop continues; an
+unreadable cgroup or process is left out of its sample.
 """
 
 import gzip
@@ -115,7 +118,10 @@ def cgroups(uid):
         pass
     result = {}
     for name, path in found:
-        sample = cgroup_sample(path)
+        try:
+            sample = cgroup_sample(path)
+        except ValueError:  # Unparsable contents; drop this cgroup, not the sample.
+            continue
         if sample is not None:
             result[name] = sample
     return result
@@ -239,26 +245,38 @@ def compact(directory, now):
             path.unlink()
 
 
-def main(argv):
-    default = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "memory-recorder"
-    directory = Path(argv[1]) if len(argv) > 1 else default
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)  # It records command lines.
-    uid = os.getuid()
-    boot = (read(PROC_ROOT / "sys/kernel/random/boot_id") or "").strip().replace("-", "")[:8]
-    boot_time = keyed(read(PROC_ROOT / "stat")).get("btime", 0)
+def run(directory, uid, boot, boot_time, clock=time.monotonic, sleep=time.sleep):
+    """Sample every INTERVAL seconds forever."""
     samples = 0
-    next_time = time.monotonic()
+    late = 0
+    deadline = clock()
     while True:
         try:
-            write(directory, sample(uid, boot, boot_time))
+            record = sample(uid, boot, boot_time)
+            if late:
+                record["late"] = late
+            write(directory, record)
             if samples % COMPACT_EVERY == 0:
                 compact(directory, time.time())
         except Exception as error:  # Keep sampling; one bad read must not stop the record.
             print(f"memory-recorder: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         samples += 1
-        # After a stall (suspend, heavy pressure) resume the cadence instead of catching up.
-        next_time = max(next_time + INTERVAL, time.monotonic())
-        time.sleep(next_time - time.monotonic())
+        deadline += INTERVAL
+        now = clock()  # Read once: a second read could land past the deadline.
+        # A scan that overran (heavy pressure, suspend) starts the next one now
+        # and restarts the cadence there instead of catching up.
+        late = max(0, round((now - deadline) * 1000))
+        deadline = max(deadline, now)
+        sleep(deadline - now)
+
+
+def main(argv):
+    default = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "memory-recorder"
+    directory = Path(argv[1]) if len(argv) > 1 else default
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)  # It records command lines.
+    boot = (read(PROC_ROOT / "sys/kernel/random/boot_id") or "").strip().replace("-", "")[:8]
+    boot_time = keyed(read(PROC_ROOT / "stat")).get("btime", 0)
+    run(directory, os.getuid(), boot, boot_time)
 
 
 if __name__ == "__main__":
