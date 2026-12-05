@@ -1,7 +1,9 @@
 """Check the memory recorder against a fake /proc and cgroup tree."""
 
+import contextlib
 import gzip
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -115,6 +117,52 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(record["cg"], {})
         self.assertEqual(record["top"], [])
         self.assertEqual(record["mem"]["avail"], 0)
+
+    def test_unparsable_cgroup_is_left_out(self):
+        self.add_cgroup("system.slice", 50)
+        self.add_cgroup("system.slice/bad.service", 1)
+        self.write(self.cgroup / "system.slice/bad.service/memory.current", "garbage\n")
+        self.add_cgroup("system.slice/bad-psi.service", 1)
+        self.write(self.cgroup / "system.slice/bad-psi.service/memory.pressure", "some avg10=x\n")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            record = RECORDER.sample(UID, "x", BOOT_TIME)
+        self.assertEqual(sorted(record["cg"]), ["system.slice"])
+        # Reported, so a parsing bug is not silent: "...: skipped cgroup <name>: <error>".
+        self.assertRegex(stderr.getvalue(), (
+            r"\Amemory-recorder: skipped cgroup system\.slice/bad-psi\.service: .+\n"
+            r"memory-recorder: skipped cgroup system\.slice/bad\.service: .+\n\Z"
+        ))
+
+    def test_overrun_samples_now_and_records_how_late(self):
+        """A scan longer than the interval used to crash on a negative sleep."""
+        out = self.root / "out"
+        out.mkdir()
+        clock = [100.0]
+        scans = iter([1, 15, 1, 25, 1])  # seconds each sample takes
+        sleeps = []
+        real_sample = RECORDER.sample
+
+        def slow_sample(*args):
+            clock[0] += next(scans)
+            return real_sample(*args)
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 5:
+                raise Stop
+            clock[0] += seconds
+
+        self.patch("sample", slow_sample)
+        with self.assertRaises(Stop):
+            RECORDER.run(out, UID, "x", BOOT_TIME, clock=lambda: clock[0], sleep=sleep)
+        # Overruns sleep 0 and restart the cadence from then, without catching up.
+        self.assertEqual(sleeps, [9, 0, 9, 0, 9])
+        records = [json.loads(line) for path in out.iterdir() for line in path.read_text().splitlines()]
+        self.assertEqual([r.get("late") for r in records], [None, None, 5000, None, 15000])
 
     def test_write_appends_json_lines_and_compact_gzips_finished_days(self):
         out = self.root / "out"
