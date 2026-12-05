@@ -31,6 +31,7 @@ chromeos-dev-setup/
   system/             local Debian package `cros-dev-system`
   patch-orca.py       Orca desktop-identity patch
   memory-recorder.py  per-cgroup memory recorder (user service)
+  session-scoper.py   moves long-lived sessions into child scopes (user service)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
 nixpkgs/kakaotalk/    referenced by relative path
@@ -258,6 +259,18 @@ through virtio-balloon. The plan, in phases:
 3. Only if the interactive tier still runs out: a ranking daemon (size, recent
    growth, idleness) run log-only against recorded incidents first.
 
+`session-scoper` gives the work that apps start their own cgroups, without
+naming programs. Agents, their tool shells, Bazel servers and VMs are session
+leaders (setsid) started inside one app scope (Orca's). The scoper moves each
+session that lives 2 s and holds 32 MiB into a child scope `PartOf` its scope,
+in the same slice, through systemd. Memory, PSI and kills are then per session:
+with `OOMPolicy=stop` (the scope default), one OOM-killed tool process used to
+stop the whole app scope, and now stops only its session. It leaves services,
+delegated scopes and scopes with resource limits alone. Pages touched before
+the move stay charged to the parent. A program that checks its own cgroup
+after setsid sees the child scope; Orca's daemon death-watch does, and skips
+its cleanup when moved, which the 32 MiB floor avoids.
+
 ## Workarounds
 
 `workarounds.json` lists each upstream workaround with its location, reason,
@@ -294,6 +307,7 @@ A full Home Manager build is out of scope for hosted runners.
 | home-manager source | flake input | `pkgs.home-manager` (CLI only, no module tree, and months behind the input) |
 | nix-index-database source | flake input | nixpkgs (unavailable: it is per-revision index data, not a package); `nix-index --build` locally (hours and large memory) |
 | Debian upgrades | `setup.bash` once, then `cros sync` (manual), with security and updates suites | `unattended-upgrades` (security only, or everything) |
+| Session cgroups | `session-scoper`: polls scope cgroups every 2 s, moves sessions ≥ 2 s and ≥ 32 MiB with `StartTransientUnit` (`PartOf`, not `BindsTo`: a parent that only empties must not kill e.g. a Bazel server) | wrapping each agent CLI in `systemd-run --scope` (per program, misses Bazel and VMs); `cgroupify` (needs `Delegate=yes` and writes `cgroup.procs` itself, per process); proc connector or eBPF exec/setsid events (need root); `AttachProcessesToUnit` for stragglers (non-delegated units refuse it) |
 | Memory pressure | phase 0: record per cgroup, earlyoom stopgap without name lists; later a budgeted `background.slice` with systemd-oomd (see Memory) | earlyoom name lists (`--prefer`/`--avoid`); systemd-oomd over all of `user@`/`app.slice` (one Orca scope holds every agent); `below` (aborts when run as a user: it needs root for BPF and `/proc`) |
 | Reminders | in `cros` output only | shell start, prompt, desktop notifications |
 | CI | tests + pure eval + deb build | full build; none |
