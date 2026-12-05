@@ -1,7 +1,9 @@
 """Check the memory recorder against a fake /proc and cgroup tree."""
 
+import contextlib
 import gzip
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -122,7 +124,15 @@ class RecorderTest(unittest.TestCase):
         self.write(self.cgroup / "system.slice/bad.service/memory.current", "garbage\n")
         self.add_cgroup("system.slice/bad-psi.service", 1)
         self.write(self.cgroup / "system.slice/bad-psi.service/memory.pressure", "some avg10=x\n")
-        self.assertEqual(sorted(RECORDER.sample(UID, "x", BOOT_TIME)["cg"]), ["system.slice"])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            record = RECORDER.sample(UID, "x", BOOT_TIME)
+        self.assertEqual(sorted(record["cg"]), ["system.slice"])
+        # Reported, so a parsing bug is not silent: "...: skipped cgroup <name>: <error>".
+        self.assertRegex(stderr.getvalue(), (
+            r"\Amemory-recorder: skipped cgroup system\.slice/bad-psi\.service: .+\n"
+            r"memory-recorder: skipped cgroup system\.slice/bad\.service: .+\n\Z"
+        ))
 
     def test_overrun_samples_now_and_records_how_late(self):
         """A scan longer than the interval used to crash on a negative sleep."""

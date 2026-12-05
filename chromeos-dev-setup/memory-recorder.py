@@ -120,7 +120,8 @@ def cgroups(uid):
     for name, path in found:
         try:
             sample = cgroup_sample(path)
-        except ValueError:  # Unparsable contents; drop this cgroup, not the sample.
+        except ValueError as error:  # Unparsable contents; drop this cgroup, not the sample.
+            print(f"memory-recorder: skipped cgroup {name}: {error}", file=sys.stderr, flush=True)
             continue
         if sample is not None:
             result[name] = sample
