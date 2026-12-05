@@ -4,6 +4,51 @@ set -e
 # Reload systemd and udev after removal, but never delete /var/lib/tmp: the
 # subvolume is user data and is harmless when the package is not installed.
 # The Debian sources file is generated, not packaged, so remove it here.
+# The settings scripts are removed with the package, so their filtering lives
+# here too.  Only lines this package wrote are removed: another file's entries,
+# and setup.bash's `extra-trusted-users`, stay untouched.
+remove_nix_daemon_settings() {
+    conf=/etc/nix/nix.custom.conf
+    [ -f "$conf" ] || return 0
+    tmp=$(mktemp)
+    # The marker introduces exactly one setting line; drop both and nothing
+    # else, so an unrelated auto-optimise-store line would survive.
+    awk -v marker='# cros-dev-system: hardlink identical files in the store' '
+        $0 == marker { ours = 1; next }
+        ours && /^[[:space:]]*auto-optimise-store[[:space:]]*=/ { ours = 0; next }
+        { ours = 0; print }
+    ' "$conf" >"$tmp"
+    if cmp -s "$tmp" "$conf"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    cat "$tmp" >"$conf"
+    rm -f "$tmp"
+    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl try-restart nix-daemon.service || true
+    fi
+}
+
+remove_root_mount_entry() {
+    fstab=/etc/fstab
+    [ -f "$fstab" ] || return 0
+    tmp=$(mktemp)
+    # Same shape as the Nix setting: the marker introduces one root entry.
+    awk -v marker='# cros-dev-system: btrfs compression for the root filesystem' '
+        $0 == marker { ours = 1; next }
+        ours && $1 !~ /^#/ && $2 == "/" { ours = 0; next }
+        { ours = 0; print }
+    ' "$fstab" >"$tmp"
+    # The package creates the file on machines that had none (Crostini ships
+    # no fstab); delete it again only when nothing but whitespace is left.
+    if [ -n "$(sed -e 's/[[:space:]]//g' "$tmp")" ]; then
+        cat "$tmp" >"$fstab"
+    else
+        rm -f "$fstab"
+    fi
+    rm -f "$tmp"
+}
+
 reload_services() {
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
@@ -17,6 +62,8 @@ reload_services() {
 case "$1" in
     remove|purge)
         rm -f /etc/apt/sources.list.d/cros-dev-debian.list
+        remove_nix_daemon_settings
+        remove_root_mount_entry
         reload_services
         ;;
     upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)

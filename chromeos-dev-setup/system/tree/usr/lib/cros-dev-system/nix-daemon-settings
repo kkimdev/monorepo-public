@@ -1,0 +1,56 @@
+#!/bin/sh
+# Keeps cros-dev-system's daemon-side Nix settings in /etc/nix/nix.custom.conf.
+#
+# The daemon, not the client, adds store paths, so settings that change how a
+# path is stored only take effect in the daemon's configuration.  Determinate
+# Nix's /etc/nix/nix.conf ends with `!include nix.custom.conf`: that include is
+# the supported place for additions, and Nix replaces nix.conf on upgrades.
+#
+# `auto-optimise-store` hardlinks files that are byte-identical across store
+# paths, so license files, Python metadata and other repeated files are stored
+# once.  `cros clean` runs `nix store optimise` after garbage collection; this
+# keeps the store optimised between those runs.
+#
+# The repository owns this setting: any other `auto-optimise-store` line is
+# replaced, so the value here is always the effective one.
+set -eu
+
+conf=/etc/nix/nix.custom.conf
+marker='# cros-dev-system: hardlink identical files in the store'
+setting='auto-optimise-store = true'
+
+# Nix is not a package dependency, and a plain Debian machine has no nix.conf.
+if [ ! -f /etc/nix/nix.conf ]; then
+    exit 0
+fi
+
+# Writing the line is harmless if the include disappears, but say so: a Nix
+# upgrade that stops including nix.custom.conf would silently ignore it.
+if ! grep -q 'nix\.custom\.conf' /etc/nix/nix.conf; then
+    echo "cros-dev-system: /etc/nix/nix.conf does not include nix.custom.conf; auto-optimise-store stays off" >&2
+fi
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+# Keep everything else in the file, including the `extra-trusted-users` line
+# that setup.bash adds, and rewrite only the setting this script owns.
+awk -v marker="$marker" '
+    $0 == marker { next }
+    /^[[:space:]]*auto-optimise-store[[:space:]]*=/ { next }
+    { print }
+' "$conf" >"$tmp"
+printf '%s\n%s\n' "$marker" "$setting" >>"$tmp"
+
+if cmp -s "$tmp" "$conf"; then
+    exit 0
+fi
+
+cat "$tmp" >"$conf"
+echo "cros-dev-system: enabled auto-optimise-store in $conf"
+
+# The daemon reads its configuration at start-up.  try-restart leaves a
+# stopped daemon stopped (for example while a package is being set up offline).
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl try-restart nix-daemon.service || true
+fi

@@ -1,0 +1,70 @@
+#!/bin/sh
+# Keeps the root filesystem's mount options in /etc/fstab.
+#
+# Crostini boots with `root=/dev/vdb rw` on the kernel command line and ships
+# no /etc/fstab, so nothing turns on btrfs compression.  systemd-remount-fs
+# reads the root entry of /etc/fstab and remounts / with those options; that is
+# the platform mechanism for options the command line does not carry, and it
+# needs no unit of our own.
+#
+# `compress` is a filesystem-wide btrfs option.  It affects newly written data
+# only: existing files keep their extents until they are rewritten, so a first
+# install frees space gradually (DESIGN.md records why we accept that).  /tmp
+# is the same filesystem but its subvolume is mounted with chattr +C, which
+# makes it uncompressed — build scratch stays cheap.
+#
+# The entry names the device node, not the UUID: every Crostini VM creates its
+# own disk image, so UUIDs differ per machine while /dev/vdb is what the kernel
+# command line already uses.  CROS_DEV_SYSTEM_ROOT_DEVICE overrides detection
+# for the container test, whose root is not btrfs.
+set -eu
+
+fstab=/etc/fstab
+marker='# cros-dev-system: btrfs compression for the root filesystem'
+options='rw,relatime,compress=zstd:3'
+managed=1
+
+if [ -n "${CROS_DEV_SYSTEM_ROOT_DEVICE:-}" ]; then
+    device=$CROS_DEV_SYSTEM_ROOT_DEVICE
+    managed=0
+else
+    [ "$(findmnt -no FSTYPE -T /)" = btrfs ] || exit 0
+    device=$(findmnt -no SOURCE -T /)
+    # findmnt prints /dev/vdb[/rootfs_subvol] for a subvolume.
+    device=${device%%\[*}
+    case "$device" in
+        /dev/*) ;;
+        *) exit 0 ;;
+    esac
+fi
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+if [ -f "$fstab" ]; then
+    # Keep every other entry, drop our marker and any previous root entry:
+    # this script owns the options of /.
+    awk -v marker="$marker" '
+        $0 == marker { next }
+        $1 !~ /^#/ && $2 == "/" { next }
+        { print }
+    ' "$fstab" >"$tmp"
+else
+    : >"$tmp"
+fi
+printf '%s\n%s / btrfs %s 0 0\n' "$marker" "$device" "$options" >>"$tmp"
+
+if [ -f "$fstab" ] && cmp -s "$tmp" "$fstab"; then
+    exit 0
+fi
+
+cat "$tmp" >"$fstab"
+echo "cros-dev-system: root mount options in $fstab: $options"
+
+# Take effect now instead of waiting for the boot that runs
+# systemd-remount-fs.  A failure only delays it, so it must not fail the
+# package; the fstab entry is the authoritative setting.
+if [ "$managed" = 1 ] && command -v mount >/dev/null 2>&1; then
+    mount -o "remount,compress=zstd:3" / >/dev/null 2>&1 ||
+        echo "cros-dev-system: compression on / applies at the next boot" >&2
+fi

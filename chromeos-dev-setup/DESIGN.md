@@ -94,7 +94,8 @@ tree and the recipe that builds it).
 - Files live in vendor directories so they are package-owned, not conffiles:
   `/usr/lib/udev/rules.d/51-cros-android.rules`,
   `/usr/lib/tmpfiles.d/00-cros-tmp.conf` (sorts before systemd's `tmp.conf`, so
-  its `/tmp` line wins), `/usr/lib/systemd/system/tmp.mount.d/50-cros-disk-backed.conf`.
+  its `/tmp` line wins), `/usr/lib/systemd/system/tmp.mount.d/50-cros-disk-backed.conf`,
+  and the two settings scripts `nix-daemon-settings` and `root-mount`.
 - Debian security and stable updates: Crostini's image lists only
   `<codename> main`, so security fixes would wait for point releases.
   `/usr/lib/cros-dev-system/debian-sources` writes
@@ -110,16 +111,42 @@ tree and the recipe that builds it).
 - The same apt file sets `APT::Keep-Downloaded-Packages "false"`: `apt-get`
   (used by `cros sync`) deletes downloaded `.deb` files after a successful
   install, as `apt` already does, so `/var/cache/apt/archives` does not grow.
+- Store deduplication: `/usr/lib/cros-dev-system/nix-daemon-settings` keeps
+  `auto-optimise-store = true` in `/etc/nix/nix.custom.conf`. It must be the
+  daemon's configuration, not `home.nix`'s `nix.settings` (that writes
+  `~/.config/nix/nix.conf`, which the client reads but the daemon, the process
+  that adds store paths, does not). Determinate Nix's `nix.conf` ends with
+  `!include nix.custom.conf`, so the setting survives Nix upgrades; the script
+  replaces any `auto-optimise-store` line, so its value is the effective one,
+  and restarts `nix-daemon` when the file changes.
+- Root filesystem compression:
+  `/usr/lib/cros-dev-system/root-mount` owns the root entry of `/etc/fstab`
+  (`<device> / btrfs rw,relatime,compress=zstd:3 0 0`). Crostini ships no
+  fstab and boots from the kernel command line, so `systemd-remount-fs` has
+  nothing to apply; the script also remounts `/` immediately, so `cros apply`
+  is enough and the next boot repeats it. The entry names the device node
+  instead of a UUID because every Crostini VM creates its own image. btrfs
+  compression is filesystem-wide but applies to new writes only: existing
+  files keep their extents until rewritten, which is why the space is
+  reclaimed gradually (`btrfs filesystem defrag -r -czstd /nix/store`
+  compresses the store when wanted). `/tmp` is the same filesystem but its
+  subvolume is `chattr +C` (below), so build scratch stays uncompressed.
 - `postinst configure`: creates the btrfs subvolume `/var/lib/tmp` with a
-  MemTotal/2 quota and no-CoW, writes the Debian sources, then reloads systemd
-  and udev when they are running.
-- `postrm`: removes the generated sources file and reloads systemd and udev; it
-  never deletes `/var/lib/tmp`.
+  MemTotal/2 quota and no-CoW, enables the Nix daemon and root mount settings,
+  writes the Debian sources, then reloads systemd and udev when they are
+  running. The two settings steps only warn on failure: an install must not
+  fail because Nix is absent or `/` is not btrfs.
+- `postrm`: removes the generated sources file, the setting lines it added to
+  `/etc/nix/nix.custom.conf` and the root entry in `/etc/fstab` (deleting the
+  fstab only when nothing but whitespace is left), then reloads systemd and
+  udev; it never deletes `/var/lib/tmp`.
 
 Verified in a `debian:trixie` container: `Depends` installs, `Conflicts`
 removes `vim-tiny`, `dpkg -S` reports ownership, a file dropped in a newer
 version is removed on upgrade and restored on downgrade, `apt purge` leaves
-nothing, and the `00-` tmpfiles name wins over systemd's `tmp.conf`.
+nothing, the `00-` tmpfiles name wins over systemd's `tmp.conf`, and the
+managed Nix and fstab lines are added once, survive a reconfigure, and are
+removed again without touching foreign lines.
 
 Only user-specific or Nix-level steps remain in `setup.bash`: the `render`
 group, installing Nix, and ensuring `trusted-users` includes the user (restart
@@ -146,7 +173,7 @@ has read the whole script before any command can read the piped stdin.
 | `cros audit` | Report what drifted or got worse without a build: third-party inputs the lock took before the 7-day cooldown, package downgrades between the previous and active generation, and Debian security updates `sync` has not installed yet. Exits 1 when it finds any. Uses only local data. |
 | `cros bump [--no-cooldown] [input…]` | Maintainer: requires a clean `main` and a Git identity; `git pull --ff-only` (so the commit can be published), update the inputs with a 7-day cooldown (below), `apply`, print input and package-version changes and workaround status, commit only `flake.lock`. When inputs are already current but the pull brought commits, it applies them. Does not push. |
 | `cros publish` | Maintainer: requires a clean `main` that is ahead of and descends from `origin/main`; push. |
-| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. |
+| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. |
 | `cros reset [--hard]` | Start inactive desktop services; `--hard` restarts them (closes GUI apps). |
 | `cros browse [dir]` | Resolve `dir` (default: current folder) to an absolute path and send it as a `file://` URL to the host through `garcon --client --url`. The ChromeOS browser lists the folder. The Files app cannot be opened at a folder this way: the host rejects `chrome://` and `chrome-extension://` URLs, and `--selectfile` only opens a picker. Paths under `/mnt/shared/MyFiles` are sent as `/mnt/chromeos/MyFiles/...`, the host's name for My files: a marker file written under the guest path appeared in the host's Downloads picker. The host cannot map other `/mnt/shared` folders (the guest's `/mnt/shared/LinuxFiles` is not the home folder), so they are refused with the host's error. |
 
@@ -285,6 +312,8 @@ A full Home Manager build is out of scope for hosted runners.
 | Packages | all shared for now | split shared/personal |
 | In-repo packages | relative path | GitHub URL + lock bump |
 | Root configuration | local Debian package | marker files; system-manager; imperative script; manifest file; systemd-confext; Ansible |
+| Store deduplication | daemon-side `auto-optimise-store` in `/etc/nix/nix.custom.conf`, owned by the system package | `nix.settings` in `home.nix` (writes the client config; the daemon adds store paths, so it would not apply); NixOS-style system settings (no NixOS); relying on `cros clean` alone (the store stays unoptimised between runs) |
+| Root filesystem compression | btrfs `compress=zstd:3` on `/` through an fstab entry owned by the system package, remounted immediately and again by `systemd-remount-fs` at boot | no compression (the store is the largest text/binary tree on the disk); `compress-force` (wastes CPU on already-compressed data with no space gain); a systemd remount unit (reimplements `systemd-remount-fs`); per-subvolume mounts (more units for the same filesystem-wide option); re-compressing everything with a live-root defrag (riskier than the space is worth) |
 | Login shell | bash execs zsh | `chsh` to the Nix zsh (terminal fails to open if the profile breaks) |
 | Desktop entries | Home Manager links | `rm -rf` + copy (deletes unrelated entries); own manifest |
 | Update flow | `bump` commits, `publish` pushes | push inside `bump` |

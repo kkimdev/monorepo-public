@@ -64,6 +64,18 @@ configure_disk_backed_tmp() {
     echo "Configured /tmp quota: $tmp_quota_gib ($tmp_quota_bytes bytes)."
 }
 
+# Both of these are optimisations, never reasons to fail an install: the
+# package still has to configure when Nix is absent or / is not btrfs.
+configure_nix_daemon() {
+    sh /usr/lib/cros-dev-system/nix-daemon-settings ||
+        echo "WARNING: could not enable auto-optimise-store; identical files in the store stay duplicated until 'cros clean'." >&2
+}
+
+configure_root_mount() {
+    sh /usr/lib/cros-dev-system/root-mount ||
+        echo "WARNING: could not configure the root mount options; btrfs compression stays off." >&2
+}
+
 reload_services() {
     # Never fail the package transaction because a service is not running.
     if [ -d /run/systemd/system ]; then
@@ -82,6 +94,8 @@ case "$1" in
         else
             configure_disk_backed_tmp
         fi
+        configure_nix_daemon
+        configure_root_mount
         sh /usr/lib/cros-dev-system/debian-sources
         reload_services
         ;;

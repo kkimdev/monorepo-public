@@ -37,6 +37,8 @@ PACKAGE_FILES = (
     "/usr/lib/tmpfiles.d/00-cros-tmp.conf",
     "/usr/lib/systemd/system/tmp.mount.d/50-cros-disk-backed.conf",
     "/usr/lib/cros-dev-system/debian-sources",
+    "/usr/lib/cros-dev-system/nix-daemon-settings",
+    "/usr/lib/cros-dev-system/root-mount",
     "/etc/apt/apt.conf.d/50cros-dev-system",
 )
 
@@ -160,6 +162,8 @@ class PackageBuildTest(unittest.TestCase):
             SYSTEM / "tree/DEBIAN/postinst",
             SYSTEM / "tree/DEBIAN/postrm",
             SYSTEM / "tree/usr/lib/cros-dev-system/debian-sources",
+            SYSTEM / "tree/usr/lib/cros-dev-system/nix-daemon-settings",
+            SYSTEM / "tree/usr/lib/cros-dev-system/root-mount",
         ):
             result = subprocess.run(
                 ["sh", "-n", str(script)],
@@ -263,10 +267,10 @@ class PackageContainerTest(unittest.TestCase):
         )
         return container
 
-    def install(self, container):
+    def install(self, container, env=""):
         result = self.exec_in(
             container,
-            "CROS_DEV_SYSTEM_SKIP_TMP=1 DEBIAN_FRONTEND=noninteractive "
+            f"{env} CROS_DEV_SYSTEM_SKIP_TMP=1 DEBIAN_FRONTEND=noninteractive "
             "apt-get install -y --allow-downgrades /tmp/cros-dev-system.deb",
             check=False,
         )
@@ -421,6 +425,91 @@ class PackageContainerTest(unittest.TestCase):
 
         self.exec_in(container, "apt-get remove -y cros-dev-system")
         self.assertIsNone(self.sources_file(container))
+
+    def test_managed_nix_and_fstab_lines(self):
+        container = self.prepare()
+        # A machine with Determinate Nix, including a line setup.bash wrote.
+        self.write_file(container, "/etc/nix/nix.conf", "!include nix.custom.conf\n")
+        self.write_file(
+            container, "/etc/nix/nix.custom.conf", "extra-trusted-users = alice\n"
+        )
+        # An unrelated entry, and a stale root entry for this script to replace.
+        self.write_file(
+            container,
+            "/etc/fstab",
+            "tmpfs /mnt/scratch tmpfs defaults 0 0\n"
+            "/dev/sda1 / ext4 defaults 0 0\n",
+        )
+
+        env = "CROS_DEV_SYSTEM_ROOT_DEVICE=/dev/vdb"
+        self.install(container, env)
+
+        self.assertEqual(
+            self.exec_in(container, "cat /etc/nix/nix.custom.conf").stdout,
+            "extra-trusted-users = alice\n"
+            "# cros-dev-system: hardlink identical files in the store\n"
+            "auto-optimise-store = true\n",
+        )
+        self.assertEqual(
+            self.exec_in(container, "cat /etc/fstab").stdout,
+            "tmpfs /mnt/scratch tmpfs defaults 0 0\n"
+            "# cros-dev-system: btrfs compression for the root filesystem\n"
+            "/dev/vdb / btrfs rw,relatime,compress=zstd:3 0 0\n",
+        )
+
+        # Re-running the scripts is idempotent: one setting line, one root entry.
+        self.exec_in(
+            container,
+            f"{env} sh /usr/lib/cros-dev-system/root-mount && "
+            "sh /usr/lib/cros-dev-system/nix-daemon-settings",
+        )
+        self.assertEqual(
+            self.exec_in(container, "cat /etc/fstab").stdout,
+            "tmpfs /mnt/scratch tmpfs defaults 0 0\n"
+            "# cros-dev-system: btrfs compression for the root filesystem\n"
+            "/dev/vdb / btrfs rw,relatime,compress=zstd:3 0 0\n",
+        )
+        self.assertEqual(
+            self.exec_in(
+                container, "grep -c auto-optimise-store /etc/nix/nix.custom.conf"
+            ).stdout,
+            "1\n",
+        )
+
+        # A nix.conf that stopped including the file is reported, not fatal.
+        self.write_file(container, "/etc/nix/nix.conf", "# no include here\n")
+        warning = self.exec_in(
+            container, "sh /usr/lib/cros-dev-system/nix-daemon-settings"
+        )
+        self.assertIn("does not include nix.custom.conf", warning.stderr)
+
+        # Removal deletes only the lines the package wrote.
+        self.exec_in(container, "apt-get purge -y cros-dev-system")
+        self.assertEqual(
+            self.exec_in(container, "cat /etc/nix/nix.custom.conf").stdout,
+            "extra-trusted-users = alice\n",
+        )
+        self.assertEqual(
+            self.exec_in(container, "cat /etc/fstab").stdout,
+            "tmpfs /mnt/scratch tmpfs defaults 0 0\n",
+        )
+
+    def test_purge_removes_only_the_fstab_it_created(self):
+        container = self.prepare()
+        # Debian's base image ships an fstab with one comment line; Crostini
+        # ships none, so remove it to exercise the create-then-delete path.
+        self.exec_in(container, "rm -f /etc/fstab")
+        self.write_file(container, "/etc/nix/nix.conf", "!include nix.custom.conf\n")
+        self.install(container, "CROS_DEV_SYSTEM_ROOT_DEVICE=/dev/vdb")
+        self.assertEqual(
+            self.exec_in(container, "test -f /etc/fstab && echo yes").stdout,
+            "yes\n",
+        )
+        self.exec_in(container, "apt-get purge -y cros-dev-system")
+        self.assertNotEqual(
+            self.exec_in(container, "test -e /etc/fstab", check=False).returncode,
+            0,
+        )
 
     def test_purge_keeps_tmp_data(self):
         container = self.prepare()
