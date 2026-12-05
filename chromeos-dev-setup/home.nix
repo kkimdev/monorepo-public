@@ -295,6 +295,24 @@ in
     };
   };
 
+  # Moves each long-lived session (setsid) out of the scope it started in, into
+  # a child scope PartOf that scope (rules: the script's docstring), so memory
+  # and OOM kills are attributed per session instead of per app. Read-only on
+  # cgroups; moves go through systemd. No MemoryMax, like memory-recorder.
+  systemd.user.services.session-scoper = {
+    Unit = {
+      Description = "Split long-lived sessions into child scopes";
+    };
+    Service = {
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./session-scoper.py}";
+      Restart = "always";
+      RestartSec = "5s";
+    };
+    Install = {
+      WantedBy = [ "default.target" ];
+    };
+  };
+
   systemd.user.services.podman-api = {
     Unit = {
       Description = "Podman API Service";
