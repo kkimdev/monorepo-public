@@ -31,6 +31,7 @@ chromeos-dev-setup/
   system/             local Debian package `cros-dev-system`
   patch-orca.py       Orca desktop entry and update-prompt patches
   memory-recorder.py  per-cgroup memory recorder (user service)
+  session-scoper.py   moves long-lived sessions into child scopes (user service)
   orca-ui-priority.ts CPU priority for the Orca UI (opt-in via local.nix, Bun)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
@@ -311,6 +312,21 @@ through virtio-balloon. The plan, in phases:
 3. Only if the interactive tier still runs out: a ranking daemon (size, recent
    growth, idleness) run log-only against recorded incidents first.
 
+`session-scoper` gives the work that apps start its own cgroups, without
+naming programs. Agents, their tool shells, Bazel servers and VMs are session
+leaders (setsid) that start inside another program's scope: Orca 1.4.312 puts
+each chat agent in one scope together with every tool it runs, and older
+versions kept all agents in Orca's own scope. The scoper moves each session
+that lives 2 s and holds 32 MiB into a child scope `PartOf` its scope, in the
+same slice, through systemd. Memory, PSI and kills are then per session: with `OOMPolicy=stop`
+(the scope default), one OOM-killed tool process stops the agent that started
+it too, and after the move only its own session. It leaves services, delegated
+scopes and scopes with resource limits alone. Pages touched before the move
+stay charged to the parent. A program that checks its own cgroup after setsid
+sees the child scope; Orca's daemon death-watch does, and skips its cleanup
+when moved, which the 32 MiB floor avoids. Orca's own cleanup still reaches
+moved sessions: it stops the slice that holds them.
+
 ## Updates for Nix-managed apps
 
 Nix pins Orca and the agent CLIs, so their self-updaters cannot install
@@ -443,6 +459,7 @@ the edit-test loop stays quick on a loaded machine.
 | home-manager source | flake input | `pkgs.home-manager` (CLI only, no module tree, and months behind the input) |
 | nix-index-database source | flake input | nixpkgs (unavailable: it is per-revision index data, not a package); `nix-index --build` locally (hours and large memory) |
 | Debian upgrades | `setup.bash` once, then `cros sync` (manual), with security and updates suites | `unattended-upgrades` (security only, or everything) |
+| Session cgroups | `session-scoper`: polls scope cgroups every 2 s, moves sessions ≥ 2 s and ≥ 32 MiB with `StartTransientUnit` (`PartOf`, not `BindsTo`: a parent that only empties must not kill e.g. a Bazel server) | wrapping each agent CLI in `systemd-run --scope` (per program, misses Bazel and VMs); `cgroupify` (needs `Delegate=yes` and writes `cgroup.procs` itself, per process); proc connector or eBPF exec/setsid events (need root); `AttachProcessesToUnit` for stragglers (non-delegated units refuse it) |
 | Memory pressure | phase 0: record per cgroup, earlyoom stopgap without name lists; later a budgeted `background.slice` with systemd-oomd (see Memory) | earlyoom name lists (`--prefer`/`--avoid`); systemd-oomd over all of `user@`/`app.slice` (one Orca scope holds every agent); `below` (aborts when run as a user: it needs root for BPF and `/proc`) |
 | Orca UI CPU priority | `orca-ui-priority`, opt-in per user through `local.nix`: an allow-list keeps Orca's UI processes in a high-weight slice and moves what Orca forks back to normal weight, checked every second, rootless | wrapping the Orca launcher in a slice (agents inherit it); also wrapping each agent command (every new launch path needs a wrapper); a `Delegate=yes` service owning the cgroups (systemd kills the delegated tree on stop); `nice` or `SCHED_RESET_ON_FORK` (nice does not cross cgroups, and the renderer is forked too); netlink proc connector or eBPF for instant events (root, for no measured gain over 1 s); CPU quotas on agents (slows builds even when the UI is idle) |
 | Reminders | in `cros` output only | shell start, prompt, desktop notifications |
