@@ -38,6 +38,12 @@ jobs:
         run: |
           python3 -m unittest discover -s chromeos-dev-setup/tests -p 'test_*.py'
           python3 -m unittest discover -s nixpkgs/kakaotalk/tests -p 'test_*.py'
+      # Bun from the flake's own nixpkgs, so CI tests the version users run.
+      - name: TypeScript tests
+        run: >
+          nix shell --accept-flake-config
+          --inputs-from "$GITHUB_WORKSPACE/chromeos-dev-setup" nixpkgs#bun
+          --command bun test ./chromeos-dev-setup/tests/orca-ui-priority.test.ts
       # The example host data in chromeos-dev-setup/host-example keeps this pure.
       - name: Evaluate the Home Manager configuration
         run: >

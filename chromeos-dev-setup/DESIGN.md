@@ -31,7 +31,7 @@ chromeos-dev-setup/
   system/             local Debian package `cros-dev-system`
   patch-orca.py       Orca desktop-identity patch
   memory-recorder.py  per-cgroup memory recorder (user service)
-  orca-ui-priority.py CPU priority for the Orca UI (user service)
+  orca-ui-priority.ts CPU priority for the Orca UI (user service, Bun)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
 nixpkgs/kakaotalk/    referenced by relative path
@@ -306,7 +306,8 @@ still use every idle core. The UI scope then stalled 4% of the time.
 - It checks the UI scope every second and looks for UI processes outside it
   every 30 s (5 s while the scope is absent, so an Orca restart is picked up).
   It reads `/proc` and cgroupfs directly and runs `busctl` only to create a
-  scope, so it does not fork in the steady state.
+  scope, so it does not spawn in the steady state. It is TypeScript run by
+  Bun (`pkgs.bun`), tested with `bun test`.
 - Rootless: transient scopes are created with `StartTransientUnit` (`PIDs`),
   and later moves write `cgroup.procs` inside `user@<uid>.service`, which the
   user owns. `AttachProcessesToUnit` is refused for non-delegated units.

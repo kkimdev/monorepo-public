@@ -298,8 +298,8 @@ in
   # Keeps the Orca UI responsive while its agents compile: Orca's UI
   # processes run in orcaui.slice with 10x CPU weight, and whatever Orca
   # forks there (agents and their builds) is moved back to app.slice at
-  # normal weight (see the script's docstring). One Python process that
-  # does not fork in the steady state.
+  # normal weight (see the script's header). One Bun process that does not
+  # spawn in the steady state.
   systemd.user.slices.orcaui = {
     Unit = {
       Description = "Orca UI (CPU priority over its agents and builds)";
@@ -313,7 +313,7 @@ in
       Description = "Give the Orca UI CPU priority over what it launches";
     };
     Service = {
-      ExecStart = "${pkgs.python3}/bin/python3 -I ${./orca-ui-priority.py}";
+      ExecStart = "${pkgs.bun}/bin/bun run ${./orca-ui-priority.ts}";
       # busctl from the system's systemd, the manager it talks to.
       Environment = "PATH=/usr/bin";
       Restart = "always";
