@@ -31,7 +31,7 @@ chromeos-dev-setup/
   system/             local Debian package `cros-dev-system`
   patch-orca.py       Orca desktop-identity patch
   memory-recorder.py  per-cgroup memory recorder (user service)
-  orca-ui-priority.ts CPU priority for the Orca UI (user service, Bun)
+  orca-ui-priority.ts CPU priority for the Orca UI (opt-in via local.nix, Bun)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
 nixpkgs/kakaotalk/    referenced by relative path
@@ -294,7 +294,7 @@ every core busy the UI waited behind them. Measured on 2026-12-10 with load
 average 65-120 on 12 cores: the scope holding Orca's main process was stalled
 on CPU 69% of the time (cgroup `cpu.pressure`, `some`).
 
-`orca-ui-priority` (user service) keeps Orca's UI processes in
+`orca-ui-priority` (an opt-in user service) keeps Orca's UI processes in
 `orcaui.scope` under `orcaui.slice` (`CPUWeight=1000`), and moves anything
 else that lands there to `orca-work.scope` under `app.slice` at the default
 weight, the same weight Orca's own scope has. UI processes are the
@@ -302,6 +302,27 @@ weight, the same weight Orca's own scope has. UI processes are the
 zygotes, utilities), an allow-list, so a new kind of heavy tool needs no
 configuration. Weight only orders who runs first under contention: builds
 still use every idle core. The UI scope then stalled 4% of the time.
+
+- Opt-in: `home.nix` does not install it. A user enables it in
+  `~/.config/cros/host/local.nix`, pointing at the script in this flake
+  (`inputs.self`):
+
+  ```nix
+  { pkgs, inputs, ... }:
+  {
+    systemd.user.slices.orcaui.Slice.CPUWeight = 1000;
+    systemd.user.services.orca-ui-priority = {
+      Unit.Description = "Give the Orca UI CPU priority over what it launches";
+      Service = {
+        ExecStart = "${pkgs.bun}/bin/bun run ${inputs.self}/orca-ui-priority.ts";
+        Environment = "PATH=/usr/bin"; # busctl from the system's systemd
+        Restart = "always";
+        RestartSec = "5s";
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
+  }
+  ```
 
 - It checks the UI scope every second and looks for UI processes outside it
   every 30 s (5 s while the scope is absent, so an Orca restart is picked up).
@@ -357,7 +378,7 @@ A full Home Manager build is out of scope for hosted runners.
 | nix-index-database source | flake input | nixpkgs (unavailable: it is per-revision index data, not a package); `nix-index --build` locally (hours and large memory) |
 | Debian upgrades | `setup.bash` once, then `cros sync` (manual), with security and updates suites | `unattended-upgrades` (security only, or everything) |
 | Memory pressure | phase 0: record per cgroup, earlyoom stopgap without name lists; later a budgeted `background.slice` with systemd-oomd (see Memory) | earlyoom name lists (`--prefer`/`--avoid`); systemd-oomd over all of `user@`/`app.slice` (one Orca scope holds every agent); `below` (aborts when run as a user: it needs root for BPF and `/proc`) |
-| Orca UI CPU priority | `orca-ui-priority`: an allow-list keeps Orca's UI processes in a high-weight slice and moves what Orca forks back to normal weight, checked every second, rootless | wrapping the Orca launcher in a slice (agents inherit it); also wrapping each agent command (every new launch path needs a wrapper); a `Delegate=yes` service owning the cgroups (systemd kills the delegated tree on stop); `nice` or `SCHED_RESET_ON_FORK` (nice does not cross cgroups, and the renderer is forked too); netlink proc connector or eBPF for instant events (root, for no measured gain over 1 s); CPU quotas on agents (slows builds even when the UI is idle) |
+| Orca UI CPU priority | `orca-ui-priority`, opt-in per user through `local.nix`: an allow-list keeps Orca's UI processes in a high-weight slice and moves what Orca forks back to normal weight, checked every second, rootless | wrapping the Orca launcher in a slice (agents inherit it); also wrapping each agent command (every new launch path needs a wrapper); a `Delegate=yes` service owning the cgroups (systemd kills the delegated tree on stop); `nice` or `SCHED_RESET_ON_FORK` (nice does not cross cgroups, and the renderer is forked too); netlink proc connector or eBPF for instant events (root, for no measured gain over 1 s); CPU quotas on agents (slows builds even when the UI is idle) |
 | Reminders | in `cros` output only | shell start, prompt, desktop notifications |
 | CI | tests + pure eval + deb build | full build; none |
 | W1 trusted-users | ensured in code | note only |

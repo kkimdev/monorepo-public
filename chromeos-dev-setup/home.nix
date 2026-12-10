@@ -295,35 +295,6 @@ in
     };
   };
 
-  # Keeps the Orca UI responsive while its agents compile: Orca's UI
-  # processes run in orcaui.slice with 10x CPU weight, and whatever Orca
-  # forks there (agents and their builds) is moved back to app.slice at
-  # normal weight (see the script's header). One Bun process that does not
-  # spawn in the steady state.
-  systemd.user.slices.orcaui = {
-    Unit = {
-      Description = "Orca UI (CPU priority over its agents and builds)";
-    };
-    Slice = {
-      CPUWeight = 1000;
-    };
-  };
-  systemd.user.services.orca-ui-priority = {
-    Unit = {
-      Description = "Give the Orca UI CPU priority over what it launches";
-    };
-    Service = {
-      ExecStart = "${pkgs.bun}/bin/bun run ${./orca-ui-priority.ts}";
-      # busctl from the system's systemd, the manager it talks to.
-      Environment = "PATH=/usr/bin";
-      Restart = "always";
-      RestartSec = "5s";
-    };
-    Install = {
-      WantedBy = [ "default.target" ];
-    };
-  };
-
   systemd.user.services.podman-api = {
     Unit = {
       Description = "Podman API Service";
