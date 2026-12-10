@@ -25,8 +25,16 @@ GARCON_SYSTEM_DIRS = [
     "/usr/sbin", "/usr/bin", "/usr/games", "/sbin", "/bin",
 ]
 LOCAL_SERVICES_SYSTEM_DIRS = [
-    "/nix/var/nix/profiles/default/bin", "/usr/local/bin", "/usr/bin", "/bin",
+    "/usr/local/bin", "/usr/bin", "/bin",
 ]
+
+# The system Nix profile bin (the only place the multi-user `nix` binary
+# lives) is part of the shared session path prefix, not of any unit's own
+# system directories: shells re-prepend the prefix unguarded, so an
+# interactive non-login shell that inherits the one-shot init guards
+# (__ETC_PROFILE_NIX_SOURCED / __HM_SESS_VARS_SOURCED) still finds `nix`
+# even though /etc/zshrc's nix-daemon.sh early-returns.
+DEFAULT_PROFILE_BIN = "/nix/var/nix/profiles/default/bin"
 
 # Renders the relevant values of the CI configuration, as is and with one more
 # home.sessionPath entry added by a module (as a host's local.nix would).
@@ -74,7 +82,7 @@ class SessionPathTest(unittest.TestCase):
         cls.views = json.loads(result.stdout)
 
     def assert_unit_paths(self, view):
-        prefix = view["sessionPath"] + [view["profileBin"]]
+        prefix = view["sessionPath"] + [view["profileBin"], DEFAULT_PROFILE_BIN]
         garcon = path_value(view["garcon"].splitlines(), 'Environment="PATH=')
         local_services = path_value(view["localServices"], "PATH=")
         self.assertEqual(garcon, prefix + GARCON_SYSTEM_DIRS)

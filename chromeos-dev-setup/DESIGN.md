@@ -242,7 +242,23 @@ notice that the machine drifted, and to date an incident ("openssl moved to
 - PATH: `home.sessionPath` (absolute paths) is the one list of user
   directories. Shells get it from Home Manager; the cros-garcon drop-in (apps
   the ChromeOS launcher starts) and the `local-services` unit start PATH with
-  it, followed by the Nix profile `bin` and each unit's system directories.
+  it, followed by the Nix profile `bin`, the system (default) Nix profile
+  `bin`, and each unit's system directories. The default profile bin is in
+  the shared prefix, not only in the system scripts, because it is the only
+  place the multi-user `nix` binary lives (`~/.nix-profile/bin` has none)
+  and `/etc/zshrc`'s `nix-daemon.sh` is one-shot guarded: an interactive
+  shell spawned by a GUI app (Orca, VS Code) that inherits
+  `__ETC_PROFILE_NIX_SOURCED` with a reduced PATH skips the system script,
+  and only the unguarded `prependSessionPath` in the shell rc files repairs
+  PATH. The path is a symlink `determinate-nixd upgrade` retargets, so the
+  entry stays valid across upgrades; on a machine without a system profile
+  it is a harmless dead entry. Rejected alternatives: unsetting the guards
+  in rc files (per-shell upkeep, duplicates the unguarded prepend, still
+  cannot reach non-shell consumers like garcon apps and units), installing
+  `pkgs.nix` into the Home Manager profile (a second, nixpkgs-pinned client
+  next to the daemon-managed one: version skew), and wrapping one app's
+  binary (the spawner rebuilds the child environment, so it cannot
+  guarantee the terminal shells inside it).
   Units pick up a change when they restart (cros-garcon: next Linux restart).
 - Desktop apps come from maintained sources: OpenAI's official Linux ChatGPT
   (Codex) app and the Antigravity app from llm-agents, the Antigravity IDE from

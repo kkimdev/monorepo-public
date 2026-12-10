@@ -79,9 +79,16 @@ let
   # its own system directories. systemd does not expand variables, so
   # sessionPath entries must be absolute paths.
   sessionPathPrefix = lib.concatStringsSep ":"
-    (config.home.sessionPath ++ [ "${config.home.profileDirectory}/bin" ]);
+    (config.home.sessionPath
+      ++ [ "${config.home.profileDirectory}/bin"
+           "/nix/var/nix/profiles/default/bin" ]);
   # Shells re-prepend it after the system Nix scripts (/etc/bash.bashrc,
   # /etc/zshrc) put the Nix profile first, preserving user PATH priorities.
+  # The default profile bin belongs here too, not only in the system scripts:
+  # a multi-user `nix` binary lives nowhere else, and /etc/zshrc's
+  # nix-daemon.sh is one-shot guarded, so an interactive shell spawned by a
+  # GUI app (Orca, VS Code) that inherits the guard with a reduced PATH
+  # still ends up without it. This unguarded prepend is what repairs it.
   prependSessionPath = ''export PATH="${sessionPathPrefix}:$PATH"'';
 
   flakeNixConfig = (import ./flake.nix).nixConfig;
@@ -333,7 +340,7 @@ in
       TimeoutStopSec = "15s";
       Environment = [
         "HOME=%h"
-        "PATH=${sessionPathPrefix}:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
+        "PATH=${sessionPathPrefix}:/usr/local/bin:/usr/bin:/bin"
         "XDG_CONFIG_HOME=%h/.config"
         "XDG_STATE_HOME=%h/.local/state"
       ];
