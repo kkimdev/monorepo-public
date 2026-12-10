@@ -31,6 +31,7 @@ chromeos-dev-setup/
   system/             local Debian package `cros-dev-system`
   patch-orca.py       Orca desktop-identity patch
   memory-recorder.py  per-cgroup memory recorder (user service)
+  orca-ui-priority.py CPU priority for the Orca UI (user service)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
 nixpkgs/kakaotalk/    referenced by relative path
@@ -285,6 +286,37 @@ through virtio-balloon. The plan, in phases:
 3. Only if the interactive tier still runs out: a ranking daemon (size, recent
    growth, idleness) run log-only against recorded incidents first.
 
+## Orca UI CPU priority
+
+Orca forks its chat agents from its main process, so the agents and every
+build they start share Orca's cgroup (`app-orca\x2dide-<pid>.scope`); with
+every core busy the UI waited behind them. Measured on 2026-12-10 with load
+average 65-120 on 12 cores: the scope holding Orca's main process was stalled
+on CPU 69% of the time (cgroup `cpu.pressure`, `some`).
+
+`orca-ui-priority` (user service) keeps Orca's UI processes in
+`orcaui.scope` under `orcaui.slice` (`CPUWeight=1000`), and moves anything
+else that lands there to `orca-work.scope` under `app.slice` at the default
+weight, the same weight Orca's own scope has. UI processes are the
+`orca-ide` binary without `ELECTRON_RUN_AS_NODE` (main, renderer, GPU,
+zygotes, utilities), an allow-list, so a new kind of heavy tool needs no
+configuration. Weight only orders who runs first under contention: builds
+still use every idle core. The UI scope then stalled 4% of the time.
+
+- It checks the UI scope every second and looks for UI processes outside it
+  every 30 s (5 s while the scope is absent, so an Orca restart is picked up).
+  It reads `/proc` and cgroupfs directly and runs `busctl` only to create a
+  scope, so it does not fork in the steady state.
+- Rootless: transient scopes are created with `StartTransientUnit` (`PIDs`),
+  and later moves write `cgroup.procs` inside `user@<uid>.service`, which the
+  user owns. `AttachProcessesToUnit` is refused for non-delegated units.
+- Failure is safe: if it stops or misclassifies, a process keeps normal
+  priority, which is the state without it. Stopping it returns the UI
+  processes to normal priority.
+- Not covered: `MemoryLow` for the UI has no effect while `user.slice` has
+  no memory protection (needs root), and Nix daemon builds run in
+  `system.slice`, outside the user manager.
+
 ## Workarounds
 
 `workarounds.json` lists each upstream workaround with its location, reason,
@@ -324,6 +356,7 @@ A full Home Manager build is out of scope for hosted runners.
 | nix-index-database source | flake input | nixpkgs (unavailable: it is per-revision index data, not a package); `nix-index --build` locally (hours and large memory) |
 | Debian upgrades | `setup.bash` once, then `cros sync` (manual), with security and updates suites | `unattended-upgrades` (security only, or everything) |
 | Memory pressure | phase 0: record per cgroup, earlyoom stopgap without name lists; later a budgeted `background.slice` with systemd-oomd (see Memory) | earlyoom name lists (`--prefer`/`--avoid`); systemd-oomd over all of `user@`/`app.slice` (one Orca scope holds every agent); `below` (aborts when run as a user: it needs root for BPF and `/proc`) |
+| Orca UI CPU priority | `orca-ui-priority`: an allow-list keeps Orca's UI processes in a high-weight slice and moves what Orca forks back to normal weight, checked every second, rootless | wrapping the Orca launcher in a slice (agents inherit it); also wrapping each agent command (every new launch path needs a wrapper); a `Delegate=yes` service owning the cgroups (systemd kills the delegated tree on stop); `nice` or `SCHED_RESET_ON_FORK` (nice does not cross cgroups, and the renderer is forked too); netlink proc connector or eBPF for instant events (root, for no measured gain over 1 s); CPU quotas on agents (slows builds even when the UI is idle) |
 | Reminders | in `cros` output only | shell start, prompt, desktop notifications |
 | CI | tests + pure eval + deb build | full build; none |
 | W1 trusted-users | ensured in code | note only |
