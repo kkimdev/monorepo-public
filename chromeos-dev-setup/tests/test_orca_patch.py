@@ -186,15 +186,29 @@ class AsarPatchTests(unittest.TestCase):
             ORCA_PATCH.patch(self.archive, self.desktop, bad_route)
         self.assertEqual(self.snapshot(), before)
 
-    def test_the_shipped_patch_only_sets_the_desktop_identity(self):
+    def test_no_asset_patches_only_sets_the_desktop_identity(self):
         before, original_content = self.fixture()
-        ORCA_PATCH.patch(self.archive, self.desktop)
+        ORCA_PATCH.patch(self.archive, self.desktop, ())
         after, content = decode_archive(self.archive)
         self.assertTrue(content.startswith(original_content))
         self.assertEqual(lookup(after, self.asset_path), lookup(before, self.asset_path))
         package = self.entry_payload(after, content, "package.json")
         self.assertEqual(json.loads(package)["desktopName"], self.desktop.name)
         self.assertIn("StartupWMClass=orca-ide\n", self.desktop.read_text())
+
+    def test_shipped_patches_name_a_fingerprinted_asset_and_real_rewrites(self):
+        # The shipped list only runs against a real Orca build, where the pinned
+        # fingerprint decides whether the rewrite still applies. These checks
+        # catch a malformed entry before it can fail a `cros apply`.
+        self.assertTrue(ORCA_PATCH.PATCHES)
+        for path_prefix, expected_hash, routes in ORCA_PATCH.PATCHES:
+            self.assertTrue(path_prefix.startswith("out/"), path_prefix)
+            # The build hash is what a reviewed entry omits.
+            self.assertNotRegex(path_prefix.rsplit("/", 1)[-1], r"-[A-Za-z0-9_-]{8}$")
+            self.assertRegex(expected_hash, r"^[0-9a-f]{64}$")
+            self.assertTrue(routes)
+            for old, new in routes:
+                self.assertTrue(old and new and old != new, (old, new))
 
 
 if __name__ == "__main__":

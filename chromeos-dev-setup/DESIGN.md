@@ -29,7 +29,7 @@ chromeos-dev-setup/
   cros/               the `cros` CLI and its zsh completion (Nix package,
                       installed by Home Manager)
   system/             local Debian package `cros-dev-system`
-  patch-orca.py       Orca desktop-identity patch
+  patch-orca.py       Orca identity and update-prompt patches
   memory-recorder.py  per-cgroup memory recorder (user service)
   orca-ui-priority.ts CPU priority for the Orca UI (opt-in via local.nix, Bun)
   workarounds.json    upstream workarounds and their removal conditions
@@ -301,6 +301,30 @@ through virtio-balloon. The plan, in phases:
    the batch tier; earlyoom is removed. Limits come from phase 0 data.
 3. Only if the interactive tier still runs out: a ranking daemon (size, recent
    growth, idleness) run log-only against recorded incidents first.
+
+## Updates for Nix-managed apps
+
+Nix pins Orca and the agent CLIs, so their self-updaters cannot install
+anything: the staged binary would land in the read-only store. Left on, they
+only produce recurring "update available" prompts, so the setup silences
+them at the source rather than asking the user to dismiss each one.
+
+- `patch-orca.py` disables Orca's background release check and the
+  `orca.dev/whats-new/nudge.json` prompt in `out/main/index.js`; both take
+  effect at the next Orca start. The manual Settings → Check for updates
+  path still works, which matters when a Nix bump is wanted. Each patch is
+  pinned to the asset fingerprint, so an Orca bump fails the build with
+  "Re-evaluate Orca <version> asset compatibility" instead of silently
+  leaving prompts on.
+- `home.nix` wraps every agent CLI with its vendor's self-update switch:
+  `AGY_CLI_DISABLE_AUTO_UPDATE` (Antigravity), `DISABLE_AUTOUPDATER` (Claude
+  Code), `OPENCODE_DISABLE_AUTOUPDATE` (OpenCode) and Codex's
+  `-c check_for_update_on_startup=false`. Orca passes the same values for
+  launches it controls; the wrappers extend that to manual terminals.
+- The Antigravity CLI's feedback survey is a settings key, not an
+  environment switch: activation merges `"showFeedbackSurvey": false` into
+  `~/.gemini/antigravity-cli/settings.json`, which agy also rewrites at
+  runtime for sign-in and workspaces.
 
 ## Orca UI CPU priority
 

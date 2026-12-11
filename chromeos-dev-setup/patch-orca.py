@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Keep the desktop identity of the upstream Orca package on Crostini.
+"""Keep Orca usable as the package Nix builds on Crostini.
 
 Electron's native Wayland app ID and X11 class must match orca-ide.desktop.
-Remove this after stablyai/orca#29172 is released.
+Remove that part after stablyai/orca#29172 is released.
 
 Copies need no patch: Orca publishes every programmatic copy (copy buttons,
 terminal copies, OSC 52) through its orca-wayland-clipboard helper, which
 reaches the ChromeOS clipboard through sommelier-rs's ext-data-control-v1.
 
-PATCHES lists reviewed asset rewrites, each pinned to its asset's
+Nix owns Orca's version, so its updater can never install the release it
+offers, and the prompts it raises on its own are noise. PATCHES lists the
+reviewed asset rewrites that remove them, each pinned to its asset's
 fingerprint, so a future release with changed assets must be reviewed
-before it replaces an installed package; there are none now.
+before it replaces an installed package.
 """
 
 import hashlib
@@ -22,7 +24,28 @@ import sys
 
 # Each entry is an archive path prefix whose final component omits the build
 # hash, the asset's SHA-256, and its (old, new) replacements.
-PATCHES = ()
+#
+# Nix owns Orca's version, so its own updater cannot install anything: the
+# staged install lands in the read-only store. Silence the two paths that
+# surface an "update available" prompt on their own - the orca.dev
+# "what's new" nudge and the background release check - while leaving the
+# manual "Check for updates" menu path (checkForUpdatesFromMenu) working.
+PATCHES = (
+    (
+        "out/main/index",
+        "322041c3a3435b9188cf561597d2cb758ae5e2ee4051e2b912dae60d29492223",
+        (
+            (
+                "async checkForUpdateNudge(){if(!H.app.isPackaged||this.nudgeCheckInFlight)return;",
+                "async checkForUpdateNudge(){return;",
+            ),
+            (
+                "runBackgroundUpdateCheck(e=this.getPersistedPendingUpdateNudgeId()){if(",
+                "runBackgroundUpdateCheck(e=this.getPersistedPendingUpdateNudgeId()){return!1;if(",
+            ),
+        ),
+    ),
+)
 
 
 def patch(archive, desktop, patches=PATCHES):

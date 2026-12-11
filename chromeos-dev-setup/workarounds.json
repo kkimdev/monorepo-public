@@ -7,6 +7,20 @@
     "check": { "type": "github-pr", "repo": "stablyai/orca", "number": 29172 }
   },
   {
+    "id": "orca-update-prompts",
+    "where": "patch-orca.py",
+    "why": "Nix owns Orca's version, so the updater can only stage a release into the read-only store. Its own prompts (the orca.dev whats-new nudge and the background release check) are dead ends; the manual Check for updates path stays.",
+    "removeWhen": "Orca offers a setting or environment switch that also disables the whats-new nudge, or llm-agents ships it patched",
+    "check": { "type": "manual" }
+  },
+  {
+    "id": "agent-cli-update-prompts",
+    "where": "home.nix agentCliNoUpdate wrappers",
+    "why": "The agent CLIs are Nix-managed, so their self-updaters cannot install either; their update prompts only nag about a version Nix already pins.",
+    "removeWhen": "llm-agents passes each vendor's suppression switch itself",
+    "check": { "type": "manual" }
+  },
+  {
     "id": "claude-desktop-xdg-open",
     "where": "home.nix claudeDesktopWithOpener",
     "why": "Claude Desktop's FHS environment has no xdg-open, so login links do not open.",
