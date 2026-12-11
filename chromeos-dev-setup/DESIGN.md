@@ -316,15 +316,19 @@ them at the source rather than asking the user to dismiss each one.
   pinned to the asset fingerprint, so an Orca bump fails the build with
   "Re-evaluate Orca <version> asset compatibility" instead of silently
   leaving prompts on.
-- `home.nix` wraps every agent CLI with its vendor's self-update switch:
-  `AGY_CLI_DISABLE_AUTO_UPDATE` (Antigravity), `DISABLE_AUTOUPDATER` (Claude
-  Code), `OPENCODE_DISABLE_AUTOUPDATE` (OpenCode) and Codex's
-  `-c check_for_update_on_startup=false`. Orca passes the same values for
-  launches it controls; the wrappers extend that to manual terminals.
+- The per-machine `local.nix` sets each agent CLI's vendor self-update
+  switch as a session variable: `AGY_CLI_DISABLE_AUTO_UPDATE`
+  (Antigravity), `DISABLE_AUTOUPDATER` (Claude Code) and
+  `OPENCODE_DISABLE_AUTOUPDATE` (OpenCode). Codex takes the config key
+  `check_for_update_on_startup = false` instead, which activation merges
+  into `~/.codex/config.toml`. Orca passes the same values for launches it
+  controls; the session variables extend that to manual terminals. These
+  stay personal-machine settings until they prove out for promotion into
+  `home.nix`.
 - The Antigravity CLI's feedback survey is a settings key, not an
-  environment switch: activation merges `"showFeedbackSurvey": false` into
-  `~/.gemini/antigravity-cli/settings.json`, which agy also rewrites at
-  runtime for sign-in and workspaces.
+  environment switch: the same `local.nix` activation merges
+  `"showFeedbackSurvey": false` into `~/.gemini/antigravity-cli/settings.json`,
+  which agy also rewrites at runtime for sign-in and workspaces.
 
 ## Orca UI CPU priority
 

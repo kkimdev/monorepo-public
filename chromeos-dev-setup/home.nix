@@ -59,17 +59,6 @@ let
   # sommelier-rs. Its clipboard is correct there (UTF-8 and UTF-16 types both
   # verified) and the ChromeOS IME works through text-input-v3.
   vscodeWayland = wrapApp pkgs.vscode "code" "--set NIXOS_OZONE_WL 1";
-  # These CLIs are Nix-managed, so a self-update can only fail or nag about a
-  # version Nix already pins. Orca passes the same switch for launches it
-  # controls (STARTUP_UPDATE_PROMPT_SUPPRESSION_ENV in its bundle); set it on
-  # the commands themselves so manual terminals match. Codex takes a config
-  # override instead of an environment variable.
-  agentCliNoUpdate = {
-    agy = wrapApp llmAgentsPkgs.antigravity-cli "agy" "--set AGY_CLI_DISABLE_AUTO_UPDATE true";
-    claude = wrapApp llmAgentsPkgs.claude-code "claude" "--set DISABLE_AUTOUPDATER 1";
-    codex = wrapApp llmAgentsPkgs.codex "codex" "--add-flags \"-c check_for_update_on_startup=false\"";
-    opencode2 = wrapApp llmAgentsPkgs.opencode2 "opencode2" "--set OPENCODE_DISABLE_AUTOUPDATE true";
-  };
 
   # Display and input environment for login shells and for apps the ChromeOS
   # launcher starts through cros-garcon.
@@ -216,14 +205,14 @@ in
       antigravityIde
 
       # Agent tools come from one upstream package set.
-      agentCliNoUpdate.agy
-      agentCliNoUpdate.claude
+      llmAgentsPkgs.antigravity-cli
+      llmAgentsPkgs.claude-code
       claudeDesktopWithOpener
-      agentCliNoUpdate.codex
+      llmAgentsPkgs.codex
       # OpenAI's official Linux ChatGPT (Codex) desktop app.
       chatgptWayland
       # OpenCode V2 supersedes the V1 `opencode` CLI.
-      agentCliNoUpdate.opencode2
+      llmAgentsPkgs.opencode2
       orcaWithDesktopIdentity
 
       # nixpkgs' build ships ai.opencode.desktop.desktop, matching its window
@@ -750,28 +739,6 @@ in
           chmod 600 -- "$settingsTemp"
         fi
         run mv -- "$settingsTemp" "$claudeSettings"
-      fi
-    '';
-
-    # The Antigravity CLI shows its own feedback survey from time to time;
-    # `showFeedbackSurvey` is the documented settings.json key for it. agy
-    # owns this file at runtime and rewrites it on sign-in and workspace
-    # changes, so merge only this key instead of linking a read-only file.
-    silenceAntigravityCliSurvey = lib.hm.dag.entryAfter ["writeBoundary"] ''
-      agySettings="$HOME/.gemini/antigravity-cli/settings.json"
-      if [ -e "$agySettings" ] && ! ${pkgs.jq}/bin/jq -e . "$agySettings" >/dev/null 2>&1; then
-        echo "warning: $agySettings is not valid JSON; not changing the feedback survey setting." >&2
-      else
-        run mkdir -p -- "$(dirname -- "$agySettings")"
-        settingsTemp="$(mktemp "$agySettings.XXXXXX")"
-        if [ -e "$agySettings" ]; then
-          ${pkgs.jq}/bin/jq '.showFeedbackSurvey = false' "$agySettings" > "$settingsTemp"
-          chmod --reference="$agySettings" -- "$settingsTemp"
-        else
-          ${pkgs.jq}/bin/jq -n '{showFeedbackSurvey: false}' > "$settingsTemp"
-          chmod 600 -- "$settingsTemp"
-        fi
-        run mv -- "$settingsTemp" "$agySettings"
       fi
     '';
   };

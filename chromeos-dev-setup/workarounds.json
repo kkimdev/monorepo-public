@@ -15,9 +15,9 @@
   },
   {
     "id": "agent-cli-update-prompts",
-    "where": "home.nix agentCliNoUpdate wrappers",
+    "where": "~/.config/cros/host/local.nix (per-machine; promotion to home.nix pending)",
     "why": "The agent CLIs are Nix-managed, so their self-updaters cannot install either; their update prompts only nag about a version Nix already pins.",
-    "removeWhen": "llm-agents passes each vendor's suppression switch itself",
+    "removeWhen": "llm-agents passes each vendor's suppression switch itself, or the personal switches move into home.nix",
     "check": { "type": "manual" }
   },
   {
