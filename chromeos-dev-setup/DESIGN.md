@@ -312,25 +312,26 @@ them at the source rather than asking the user to dismiss each one.
 - `patch-orca.py` disables Orca's background release check and the
   `orca.dev/whats-new/nudge.json` prompt in the updater chunk; both take
   effect at the next Orca start. The manual Settings → Check for updates
-  path still works, which matters when a Nix bump is wanted. Each patch is
-  pinned to the asset fingerprint, so an Orca bump fails the build with
-  "Re-evaluate Orca <version> asset compatibility" instead of silently
-  leaving prompts on. The same script aligns the launcher entry's
+  path still works, which matters when a Nix bump is wanted. Each rewrite
+  inserts its early return right after a stable anchor that must occur
+  exactly once across the main-process chunks, so an Orca bump fails the
+  build with "Re-evaluate Orca <version> asset compatibility" instead of
+  silently leaving prompts on. Renaming the chunk is fine; dropping the
+  anchor is not. The same script aligns the launcher entry's
   `StartupWMClass` with the window identity Orca carries since
-  stablyai/orca#64034 (1.4.307), which llm-agents' entry still misses.
-- The per-machine `local.nix` sets each agent CLI's vendor self-update
-  switch as a session variable: `AGY_CLI_DISABLE_AUTO_UPDATE`
-  (Antigravity), `DISABLE_AUTOUPDATER` (Claude Code) and
-  `OPENCODE_DISABLE_AUTOUPDATE` (OpenCode). Codex takes the config key
-  `check_for_update_on_startup = false` instead, which activation merges
-  into `~/.codex/config.toml`. Orca passes the same values for launches it
-  controls; the session variables extend that to manual terminals. These
-  stay personal-machine settings until they prove out for promotion into
-  `home.nix`.
+  stablyai/orca#64034 (1.4.307), which llm-agents' entry still misses
+  (numtide/llm-agents.nix#14072).
+- `home.nix` sets each agent CLI's vendor self-update switch as a session
+  variable: `AGY_CLI_DISABLE_AUTO_UPDATE` (Antigravity),
+  `DISABLE_AUTOUPDATER` (Claude Code) and `OPENCODE_DISABLE_AUTOUPDATE`
+  (OpenCode). Codex takes the config key `check_for_update_on_startup =
+  false` instead, which activation merges into `~/.codex/config.toml`.
+  Orca passes the same values for launches it controls; the session
+  variables extend that to manual terminals.
 - The Antigravity CLI's feedback survey is a settings key, not an
-  environment switch: the same `local.nix` activation merges
-  `"showFeedbackSurvey": false` into `~/.gemini/antigravity-cli/settings.json`,
-  which agy also rewrites at runtime for sign-in and workspaces.
+  environment switch: `home.nix` activation merges `"showFeedbackSurvey":
+  false` into `~/.gemini/antigravity-cli/settings.json`, which agy also
+  rewrites at runtime for sign-in and workspaces.
 
 ## Orca UI CPU priority
 

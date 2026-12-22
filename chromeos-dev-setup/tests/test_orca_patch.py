@@ -64,7 +64,7 @@ class AsarPatchTests(unittest.TestCase):
 
     def fixture(self, unpacked=False):
         self.original_asset = b"/* Unicode selection: \xe2\x98\x83 */\ncopyOriginal(selection);\n"
-        self.asset_path = "out/renderer/assets/TestCopy-reviewed.js"
+        self.asset_path = "out/main/TestCopy-reviewed.js"
         entries = [
             ("untouched-before.bin", b"before\x00\xff", False),
             ("package.json", b'{"name":"orca","version":"1.4.255"}', False),
@@ -90,10 +90,9 @@ class AsarPatchTests(unittest.TestCase):
                 content.extend(payload)
             parent["files"][parts[-1]] = entry
         self.archive.write_bytes(encode_archive(header, content))
-        self.patches = ((
-            "out/renderer/assets/TestCopy-", hashlib.sha256(self.original_asset).hexdigest(),
-            (("copyOriginal(selection)", "await nativeCopySelection(selection)"),),
-        ),)
+        # Anchors live under out/main/ in the real archive; the fixture
+        # asset sits there so the search scope sees it.
+        self.patches = (("copyOriginal(selection);", "await nativeCopySelection(selection);"),)
         return header, bytes(content)
 
     def entry_payload(self, header, content, relative):
@@ -129,7 +128,9 @@ class AsarPatchTests(unittest.TestCase):
                 patched_asset = self.entry_payload(after, content, self.asset_path)
                 self.assertEqual(
                     patched_asset,
-                    self.original_asset.replace(b"copyOriginal(selection)", b"await nativeCopySelection(selection)"),
+                    self.original_asset.replace(
+                        b"copyOriginal(selection);", b"copyOriginal(selection);await nativeCopySelection(selection);"
+                    ),
                 )
                 asset_entry = lookup(after, self.asset_path)
                 self.assert_integrity(asset_entry, patched_asset)
@@ -152,15 +153,13 @@ class AsarPatchTests(unittest.TestCase):
 
     def test_unknown_second_asset_fails_before_any_packed_or_unpacked_write(self):
         for unpacked in (False, True):
-            # Cover both an unknown name and a directory absent from the archive.
-            for prefix in ("out/renderer/assets/UnknownCopy-", "out/preload/index"):
-                with self.subTest(unpacked=unpacked, prefix=prefix):
-                    self.fixture(unpacked)
-                    before = self.snapshot()
-                    unknown = (prefix, "0" * 64, (("old", "new"),))
-                    with self.assertRaisesRegex(AssertionError, "Re-evaluate Orca 1.4.255"):
-                        ORCA_PATCH.patch(self.archive, self.desktop, self.patches + (unknown,))
-                    self.assertEqual(self.snapshot(), before)
+            with self.subTest(unpacked=unpacked):
+                self.fixture(unpacked)
+                before = self.snapshot()
+                unknown = ("anchorThatDoesNotOccurAnywhere(", "return;")
+                with self.assertRaisesRegex(AssertionError, "Re-evaluate Orca 1.4.255"):
+                    ORCA_PATCH.patch(self.archive, self.desktop, self.patches + (unknown,))
+                self.assertEqual(self.snapshot(), before)
 
     def test_invalid_desktop_fails_after_asset_preflight_without_writing(self):
         self.fixture(unpacked=True)
@@ -181,10 +180,9 @@ class AsarPatchTests(unittest.TestCase):
 
     def test_unknown_replacement_route_does_not_write_anything(self):
         self.fixture()
-        prefix, expected_hash, _ = self.patches[0]
-        bad_route = ((prefix, expected_hash, (("routeWhichDoesNotExist()", "newRoute()"),)),)
         before = self.snapshot()
-        with self.assertRaisesRegex(AssertionError, "Expected one replacement route"):
+        bad_route = (("routeWhichDoesNotExist(){", "return;"),)
+        with self.assertRaisesRegex(AssertionError, "Re-evaluate Orca 1.4.255"):
             ORCA_PATCH.patch(self.archive, self.desktop, bad_route)
         self.assertEqual(self.snapshot(), before)
 
@@ -198,19 +196,19 @@ class AsarPatchTests(unittest.TestCase):
         self.assertNotIn("desktopName", json.loads(self.entry_payload(after, content, "package.json")))
         self.assertIn("StartupWMClass=orca-ide\n", self.desktop.read_text())
 
-    def test_shipped_patches_name_a_fingerprinted_asset_and_real_rewrites(self):
-        # The shipped list only runs against a real Orca build, where the pinned
-        # fingerprint decides whether the rewrite still applies. These checks
-        # catch a malformed entry before it can fail a `cros apply`.
+    def test_shipped_patches_use_unique_stable_anchors(self):
+        # The shipped list only runs against a real Orca build, where the
+        # anchor's uniqueness decides whether the rewrite still applies.
+        # These checks catch a malformed entry before it can fail a
+        # `cros apply`.
         self.assertTrue(ORCA_PATCH.PATCHES)
-        for path_prefix, expected_hash, routes in ORCA_PATCH.PATCHES:
-            self.assertTrue(path_prefix.startswith("out/"), path_prefix)
-            # The build hash is what a reviewed entry omits.
-            self.assertNotRegex(path_prefix.rsplit("/", 1)[-1], r"-[A-Za-z0-9_-]{8}$")
-            self.assertRegex(expected_hash, r"^[0-9a-f]{64}$")
-            self.assertTrue(routes)
-            for old, new in routes:
-                self.assertTrue(old and new and old != new, (old, new))
+        for anchor, insertion in ORCA_PATCH.PATCHES:
+            self.assertTrue(anchor, anchor)
+            # The insertion goes right after the anchor's opening brace.
+            self.assertTrue(anchor.endswith("{"), anchor)
+            self.assertTrue(insertion, insertion)
+            # A guard that already carries the early return is not a site.
+            self.assertNotIn(insertion, anchor)
 
 
 if __name__ == "__main__":

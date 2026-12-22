@@ -13,9 +13,10 @@ reaches the ChromeOS clipboard through sommelier-rs's ext-data-control-v1.
 
 Nix owns Orca's version, so its updater can never install the release it
 offers, and the prompts it raises on its own are noise. PATCHES lists the
-reviewed asset rewrites that remove them, each pinned to its asset's
-fingerprint, so a future release with changed assets must be reviewed
-before it replaces an installed package.
+reviewed asset rewrites that remove them. Each rewrite is located by a
+stable anchor that must occur exactly once in the whole archive, so a
+future release with changed assets fails the build instead of silently
+skipping the patch; renaming the chunk is fine, dropping the anchor is not.
 """
 
 import hashlib
@@ -25,8 +26,12 @@ import struct
 import sys
 
 
-# Each entry is an archive path prefix whose final component omits the build
-# hash, the asset's SHA-256, and its (old, new) replacements.
+# Each entry is an (anchor, insertion) rewrite: insert the early return
+# immediately after the anchor. The anchor is the smallest stable snippet
+# of the site and must occur exactly once across the main-process chunks
+# (out/main/**.js). Inserting right after the opening brace keeps the
+# rest of the body syntactically intact (now unreachable) and survives
+# bundle-local renames in the guard that follows.
 #
 # Nix owns Orca's version, so its own updater cannot install anything: the
 # staged install lands in the read-only store. Silence the two paths that
@@ -34,20 +39,8 @@ import sys
 # "what's new" nudge and the background release check - while leaving the
 # manual "Check for updates" menu path (checkForUpdatesFromMenu) working.
 PATCHES = (
-    (
-        "out/main/chunks/main-lazy-misc-",
-        "deb3aad85d195757dc7a82c289ec7733a2adecd352658c7b2a73dd13f1957ce3",
-        (
-            (
-                "async checkForUpdateNudge(){if(!N.app.isPackaged||this.nudgeCheckInFlight)return;",
-                "async checkForUpdateNudge(){return;",
-            ),
-            (
-                "runBackgroundUpdateCheck(e=this.getPersistedPendingUpdateNudgeId()){if(",
-                "runBackgroundUpdateCheck(e=this.getPersistedPendingUpdateNudgeId()){return!1;if(",
-            ),
-        ),
-    ),
+    ("async checkForUpdateNudge(){", "return;"),
+    ("runBackgroundUpdateCheck(e=this.getPersistedPendingUpdateNudgeId()){", "return!1;"),
 )
 
 
@@ -97,28 +90,39 @@ def patch(archive, desktop, patches=PATCHES):
     metadata = json.loads(read_entry(package_entry, "package.json"))
     assert metadata["name"] == "orca", "Unexpected application metadata"
 
-    for path_prefix, expected_hash, routes in patches:
-        directory, _, prefix = path_prefix.rpartition("/")
-        files = header
-        for part in directory.split("/"):
-            files = files["files"].get(part, {"files": {}})
-        matches = [
-            (name, entry) for name, entry in files["files"].items()
-            if name.startswith(prefix) and name.endswith(".js")
-            and entry.get("integrity", {}).get("hash") == expected_hash
-        ]
-        assert len(matches) == 1, (
-            f"Re-evaluate Orca {metadata['version']} asset compatibility: {path_prefix}"
+    # Locate each rewrite by its anchor across the main-process chunks.
+    # The anchor, the old text it introduces, and the new text must each
+    # occur exactly once in total, in a single file; anything else means
+    # the asset changed shape and needs a human re-review.
+    def main_chunks(files, prefix=""):
+        for name, entry in files.get("files", {}).items():
+            relative = Path(prefix) / name if prefix else Path(name)
+            if "files" in entry:
+                yield from main_chunks(entry, str(relative))
+            elif name.endswith(".js") and str(relative).startswith("out/main/"):
+                yield relative, entry
+
+    chunks = [(relative, entry, read_entry(entry, str(relative)).decode())
+              for relative, entry in main_chunks(header)]
+    # relative path -> (entry, current text). Rewrites are applied in
+    # order, so several anchors in one file compose.
+    pending = {}
+    for anchor, insertion in patches:
+        total = sum(text.count(anchor) for _, _, text in chunks)
+        assert total == 1, (
+            f"Re-evaluate Orca {metadata['version']} asset compatibility: {anchor!r} "
+            f"occurs {total} time(s) across out/main chunks"
         )
-        name, entry = matches[0]
-        relative = Path(directory) / name
-        original = read_entry(entry, relative)
-        assert hashlib.sha256(original).hexdigest() == expected_hash, f"Unexpected asset: {name}"
-        text = original.decode()
-        for old, new in routes:
-            assert text.count(old) == 1, f"Expected one replacement route: {name}"
-            text = text.replace(old, new)
-        replace_entry(entry, relative, text.encode())
+        relative, entry, _ = next(c for c in chunks if anchor in c[2])
+        key = str(relative)
+        text = pending[key][1] if key in pending else next(t for r, _, t in chunks if str(r) == key)
+        patched = anchor + insertion
+        assert text.count(patched) == 0, f"Already patched: {anchor!r} in {relative}"
+        text = text.replace(anchor, patched, 1)
+        assert text.count(patched) == 1, f"Expected one patched route: {anchor!r} in {relative}"
+        pending[key] = (entry, text)
+    for relative, (entry, new_text) in pending.items():
+        replace_entry(entry, relative, new_text.encode())
 
     lines = desktop.read_text().splitlines(keepends=True)
     matches = [i for i, line in enumerate(lines) if line.startswith("StartupWMClass=")]

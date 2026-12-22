@@ -52,13 +52,13 @@ let
   # settings, sign-in, and extensions), instead of ~/.config/Antigravity IDE.
   antigravityIde = wrapApp pkgs.antigravity-ide "antigravity-ide"
     "${antigravityChrome} --add-flags --user-data-dir=\\$HOME/.antigravity-ide";
-  # The launcher picks Wayland only with NIXOS_OZONE_WL; under X11 the
-  # wayland-first GTK_IM_MODULE below crashes it on the first text input.
+  # Both upstreams already honour NIXOS_OZONE_WL + WAYLAND_DISPLAY when
+  # the session provides them (llm-agents chatgpt, nixpkgs vscode). These
+  # wrappers force the variable so launcher entries that start outside a
+  # login session (garcon without the session vars) still pick Wayland;
+  # under X11 the wayland-first GTK_IM_MODULE below crashes ChatGPT on
+  # first text input and breaks VS Code's clipboard to ChromeOS.
   chatgptWayland = wrapApp llmAgentsPkgs.chatgpt "chatgpt" "--set NIXOS_OZONE_WL 1";
-  # VS Code on Wayland: a selection owned by an X11 client inside Xwayland does
-  # not reach the ChromeOS clipboard, while a Wayland client is proxied by
-  # sommelier-rs. Its clipboard is correct there (UTF-8 and UTF-16 types both
-  # verified) and the ChromeOS IME works through text-input-v3.
   vscodeWayland = wrapApp pkgs.vscode "code" "--set NIXOS_OZONE_WL 1";
 
   # Display and input environment for login shells and for apps the ChromeOS
@@ -198,7 +198,9 @@ in
       # Coding
       vscodeWayland
       # Orca's skill updater spawns npx outside project development shells.
-      nodejs
+      # Pin the major Orca declares (engines.node in its package.json), so a
+      # nixpkgs bump cannot silently move the skill updater to a new major.
+      pkgs.nodejs_24
       openspecCli
       crosCli
       # The Antigravity app comes from llm-agents, the IDE from nixpkgs.
@@ -238,6 +240,13 @@ in
       CROS_SETUP_SCRIPT_FILE = "${host.checkout}/chromeos-dev-setup/setup.bash";
       # OpenCode's web search through Parallel, for non-OpenCode providers.
       OPENCODE_ENABLE_PARALLEL = "true";
+      # Nix pins the agent CLIs, so their self-updaters can never install
+      # anything; silence the prompts instead of dismissing them forever.
+      # Claude Code's wrapper already sets DISABLE_AUTOUPDATER; the session
+      # variable covers launches that bypass the wrapper.
+      AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+      DISABLE_AUTOUPDATER = "1";
+      OPENCODE_DISABLE_AUTOUPDATE = "true";
     };
   };
 
@@ -741,6 +750,46 @@ in
         fi
         run mv -- "$settingsTemp" "$claudeSettings"
       fi
+    '';
+
+    # agy's feedback survey is a settings key, not an env switch, and agy
+    # rewrites the file on sign-in; merge only that key.
+    silenceAntigravityCliSurvey = lib.hm.dag.entryAfter ["writeBoundary"] ''
+      agySettings="$HOME/.gemini/antigravity-cli/settings.json"
+      if [ -e "$agySettings" ] && ! ${pkgs.jq}/bin/jq -e . "$agySettings" >/dev/null 2>&1; then
+        echo "warning: $agySettings is not valid JSON; not changing the feedback survey setting." >&2
+      else
+        run mkdir -p -- "$(dirname -- "$agySettings")"
+        settingsTemp="$(mktemp "$agySettings.XXXXXX")"
+        if [ -e "$agySettings" ]; then
+          ${pkgs.jq}/bin/jq '.showFeedbackSurvey = false' "$agySettings" > "$settingsTemp"
+          chmod --reference="$agySettings" -- "$settingsTemp"
+        else
+          ${pkgs.jq}/bin/jq -n '{showFeedbackSurvey: false}' > "$settingsTemp"
+          chmod 600 -- "$settingsTemp"
+        fi
+        run mv -- "$settingsTemp" "$agySettings"
+      fi
+    '';
+
+    # Codex has no env switch for its startup update check; the config key
+    # is the durable off switch. Prepend before the first table when absent.
+    silenceCodexUpdateCheck = lib.hm.dag.entryAfter ["writeBoundary"] ''
+      codexConfig="$HOME/.codex/config.toml"
+      run mkdir -p -- "$(dirname -- "$codexConfig")"
+      codexTemp="$(mktemp "$codexConfig.XXXXXX")"
+      if [ -e "$codexConfig" ] && grep -Eq '^[[:space:]]*check_for_update_on_startup[[:space:]]*=' "$codexConfig"; then
+        sed -E 's/^([[:space:]]*check_for_update_on_startup[[:space:]]*=[[:space:]]*).*/\1false/' "$codexConfig" > "$codexTemp"
+      else
+        printf 'check_for_update_on_startup = false\n' > "$codexTemp"
+        [ -e "$codexConfig" ] && cat "$codexConfig" >> "$codexTemp"
+      fi
+      if [ -e "$codexConfig" ]; then
+        chmod --reference="$codexConfig" -- "$codexTemp"
+      else
+        chmod 600 -- "$codexTemp"
+      fi
+      run mv -- "$codexTemp" "$codexConfig"
     '';
   };
 

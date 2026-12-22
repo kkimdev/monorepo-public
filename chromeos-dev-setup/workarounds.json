@@ -4,7 +4,7 @@
     "where": "home.nix orcaPatched, patch-orca.py",
     "why": "Orca's window identity has matched orca-ide.desktop upstream since stablyai/orca#64034 (Orca 1.4.307), but llm-agents' launcher entry still declares StartupWMClass=orca, so ChromeOS shows a generic shelf icon.",
     "removeWhen": "llm-agents ships startupWMClass = \"orca-ide\" for its Orca package",
-    "check": { "type": "manual" }
+    "check": { "type": "github-pr", "repo": "numtide/llm-agents.nix", "number": 14072 }
   },
   {
     "id": "orca-update-prompts",
@@ -15,30 +15,30 @@
   },
   {
     "id": "agent-cli-update-prompts",
-    "where": "~/.config/cros/host/local.nix (per-machine; promotion to home.nix pending)",
+    "where": "home.nix sessionVariables + activation (silenceAntigravityCliSurvey, silenceCodexUpdateCheck)",
     "why": "The agent CLIs are Nix-managed, so their self-updaters cannot install either; their update prompts only nag about a version Nix already pins.",
-    "removeWhen": "llm-agents passes each vendor's suppression switch itself, or the personal switches move into home.nix",
-    "check": { "type": "manual" }
+    "removeWhen": "llm-agents passes each vendor's suppression switch itself (claude-code already does; antigravity-cli/opencode2 pending in numtide/llm-agents.nix#14073, codex has no env switch)",
+    "check": { "type": "github-pr", "repo": "numtide/llm-agents.nix", "number": 14073 }
   },
   {
     "id": "claude-desktop-xdg-open",
     "where": "home.nix claudeDesktopWithOpener",
-    "why": "Claude Desktop's FHS environment has no xdg-open, so login links do not open.",
-    "removeWhen": "llm-agents.nix's claude-desktop FHS environment includes xdg-utils",
+    "why": "Claude Desktop's FHS targetPkgs has no xdg-open, so login links do not open inside the sandbox (the unwrapped wrapper already suffixes PATH with xdg-utils outside it).",
+    "removeWhen": "llm-agents.nix's claude-desktop buildFHSEnv targetPkgs includes xdg-utils",
     "check": { "type": "manual" }
   },
   {
     "id": "chatgpt-wayland",
     "where": "home.nix chatgptWayland (NIXOS_OZONE_WL=1 in its wrapper)",
-    "why": "The ChatGPT (Codex) desktop launcher picks X11 unless NIXOS_OZONE_WL is set; under X11 the wayland-first GTK_IM_MODULE crashes it on first text input.",
-    "removeWhen": "llm-agents' chatgpt selects Wayland under sommelier-rs by default, or its X11 backend works with GTK_IM_MODULE=wayland:cros:test-cros",
+    "why": "llm-agents' chatgpt already passes --ozone-platform=wayland when NIXOS_OZONE_WL and WAYLAND_DISPLAY are set; the wrapper forces the variable so launcher starts outside a login session still pick Wayland. Under X11 the wayland-first GTK_IM_MODULE crashes it on first text input.",
+    "removeWhen": "llm-agents' chatgpt selects Wayland under sommelier-rs without NIXOS_OZONE_WL, or its X11 backend works with GTK_IM_MODULE=wayland:cros:test-cros",
     "check": { "type": "manual" }
   },
   {
     "id": "vscode-wayland",
     "where": "home.nix vscodeWayland (NIXOS_OZONE_WL=1 in its wrapper)",
-    "why": "VS Code is an Electron app and starts on X11 unless NIXOS_OZONE_WL is set; a selection owned by an X11 client inside Xwayland never reaches the ChromeOS clipboard, so copied text could not be pasted into ChromeOS.",
-    "removeWhen": "sommelier-x forwards X11 selections to the ChromeOS clipboard, or VS Code selects Wayland under sommelier-rs by default",
+    "why": "nixpkgs' vscode already passes --ozone-platform-hint=auto when NIXOS_OZONE_WL and WAYLAND_DISPLAY are set; the wrapper forces the variable so launcher starts outside a login session still pick Wayland. A selection owned by an X11 client inside Xwayland never reaches the ChromeOS clipboard, so copied text could not be pasted into ChromeOS.",
+    "removeWhen": "sommelier-x forwards X11 selections to the ChromeOS clipboard, or nixpkgs' vscode selects Wayland under sommelier-rs without NIXOS_OZONE_WL",
     "check": { "type": "manual" }
   },
   {
