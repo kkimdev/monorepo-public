@@ -29,7 +29,7 @@ chromeos-dev-setup/
   cros/               the `cros` CLI and its zsh completion (Nix package,
                       installed by Home Manager)
   system/             local Debian package `cros-dev-system`
-  patch-orca.py       Orca identity and update-prompt patches
+  patch-orca.py       Orca desktop entry and update-prompt patches
   memory-recorder.py  per-cgroup memory recorder (user service)
   orca-ui-priority.ts CPU priority for the Orca UI (opt-in via local.nix, Bun)
   workarounds.json    upstream workarounds and their removal conditions
@@ -310,12 +310,14 @@ only produce recurring "update available" prompts, so the setup silences
 them at the source rather than asking the user to dismiss each one.
 
 - `patch-orca.py` disables Orca's background release check and the
-  `orca.dev/whats-new/nudge.json` prompt in `out/main/index.js`; both take
+  `orca.dev/whats-new/nudge.json` prompt in the updater chunk; both take
   effect at the next Orca start. The manual Settings → Check for updates
   path still works, which matters when a Nix bump is wanted. Each patch is
   pinned to the asset fingerprint, so an Orca bump fails the build with
   "Re-evaluate Orca <version> asset compatibility" instead of silently
-  leaving prompts on.
+  leaving prompts on. The same script aligns the launcher entry's
+  `StartupWMClass` with the window identity Orca carries since
+  stablyai/orca#64034 (1.4.307), which llm-agents' entry still misses.
 - The per-machine `local.nix` sets each agent CLI's vendor self-update
   switch as a session variable: `AGY_CLI_DISABLE_AUTO_UPDATE`
   (Antigravity), `DISABLE_AUTOUPDATER` (Claude Code) and

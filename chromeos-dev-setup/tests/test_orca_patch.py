@@ -1,4 +1,4 @@
-"""Check the ASAR rewrite: integrity, offsets, desktop identity and preflight.
+"""Check the ASAR rewrite: integrity, offsets, desktop entry and preflight.
 
 These fixtures require neither a downloaded Orca package nor a running GUI.
 """
@@ -121,8 +121,10 @@ class AsarPatchTests(unittest.TestCase):
                         self.entry_payload(after, content, relative),
                         self.entry_payload(before, original_content, relative),
                     )
+                # package.json is left untouched: upstream ships desktopName.
                 package = self.entry_payload(after, content, "package.json")
-                self.assertEqual(json.loads(package)["desktopName"], self.desktop.name)
+                self.assertNotIn("desktopName", json.loads(package))
+                self.assertEqual(lookup(after, "package.json"), lookup(before, "package.json"))
                 self.assert_integrity(lookup(after, "package.json"), package)
                 patched_asset = self.entry_payload(after, content, self.asset_path)
                 self.assertEqual(
@@ -177,7 +179,7 @@ class AsarPatchTests(unittest.TestCase):
             ORCA_PATCH.patch(self.archive, self.desktop, self.patches)
         self.assertEqual(self.snapshot(), before)
 
-    def test_unknown_replacement_route_does_not_write_package_metadata(self):
+    def test_unknown_replacement_route_does_not_write_anything(self):
         self.fixture()
         prefix, expected_hash, _ = self.patches[0]
         bad_route = ((prefix, expected_hash, (("routeWhichDoesNotExist()", "newRoute()"),)),)
@@ -186,14 +188,14 @@ class AsarPatchTests(unittest.TestCase):
             ORCA_PATCH.patch(self.archive, self.desktop, bad_route)
         self.assertEqual(self.snapshot(), before)
 
-    def test_no_asset_patches_only_sets_the_desktop_identity(self):
+    def test_no_asset_patches_only_aligns_the_desktop_entry(self):
         before, original_content = self.fixture()
         ORCA_PATCH.patch(self.archive, self.desktop, ())
         after, content = decode_archive(self.archive)
         self.assertTrue(content.startswith(original_content))
         self.assertEqual(lookup(after, self.asset_path), lookup(before, self.asset_path))
-        package = self.entry_payload(after, content, "package.json")
-        self.assertEqual(json.loads(package)["desktopName"], self.desktop.name)
+        self.assertEqual(lookup(after, "package.json"), lookup(before, "package.json"))
+        self.assertNotIn("desktopName", json.loads(self.entry_payload(after, content, "package.json")))
         self.assertIn("StartupWMClass=orca-ide\n", self.desktop.read_text())
 
     def test_shipped_patches_name_a_fingerprinted_asset_and_real_rewrites(self):

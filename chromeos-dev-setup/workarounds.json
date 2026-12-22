@@ -1,10 +1,10 @@
 [
   {
     "id": "orca-desktop-identity",
-    "where": "home.nix orcaWithDesktopIdentity, patch-orca.py",
-    "why": "Orca's Electron app ID and X11 class do not match orca-ide.desktop, so ChromeOS shows a generic shelf icon.",
-    "removeWhen": "stablyai/orca#29172 is released and llm-agents.nix ships that Orca",
-    "check": { "type": "github-pr", "repo": "stablyai/orca", "number": 29172 }
+    "where": "home.nix orcaPatched, patch-orca.py",
+    "why": "Orca's window identity has matched orca-ide.desktop upstream since stablyai/orca#64034 (Orca 1.4.307), but llm-agents' launcher entry still declares StartupWMClass=orca, so ChromeOS shows a generic shelf icon.",
+    "removeWhen": "llm-agents ships startupWMClass = \"orca-ide\" for its Orca package",
+    "check": { "type": "manual" }
   },
   {
     "id": "orca-update-prompts",

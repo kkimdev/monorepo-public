@@ -19,12 +19,13 @@ let
       targetPkgs = p: args.targetPkgs p ++ [ p.xdg-utils ];
     });
   });
-  # Temporary package fix while https://github.com/stablyai/orca/pull/29172
-  # (https://github.com/stablyai/orca/issues/29171) awaits an upstream release.
-  # Match Electron's native Wayland app ID and X11 class to orca-ide.desktop.
+  # Orca's window identity matches orca-ide.desktop upstream since
+  # stablyai/orca#64034 (Orca 1.4.307); llm-agents' launcher entry still
+  # declares StartupWMClass=orca, so patch-orca.py aligns it, and silences
+  # the self-update prompts Nix can never satisfy.
   # Copies need no patch: sommelier-rs offers ext-data-control-v1 (0.4.1+),
   # which Orca's clipboard helper uses to reach the ChromeOS clipboard.
-  orcaWithDesktopIdentity = llmAgentsPkgs.orca.overrideAttrs (old: {
+  orcaPatched = llmAgentsPkgs.orca.overrideAttrs (old: {
     postFixup = (old.postFixup or "") + ''
       ${pkgs.python3}/bin/python3 ${./patch-orca.py} \
         "$out/lib/Orca/resources/app.asar" "$out/share/applications/orca-ide.desktop"
@@ -213,7 +214,7 @@ in
       chatgptWayland
       # OpenCode V2 supersedes the V1 `opencode` CLI.
       llmAgentsPkgs.opencode2
-      orcaWithDesktopIdentity
+      orcaPatched
 
       # nixpkgs' build ships ai.opencode.desktop.desktop, matching its window
       # class; llm-agents' opencode2-desktop names its entry differently.
