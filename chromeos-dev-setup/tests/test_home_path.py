@@ -8,9 +8,14 @@ keeps its own system directories after that. The CI host data
 
 Run with:
     python3 -m unittest discover -s chromeos-dev-setup/tests -p 'test_home_path.py' -v
+
+Slow: setUpClass evaluates the whole Home Manager configuration with
+`nix eval` (minutes on a loaded machine). Skipped unless CROS_SLOW_TESTS=1
+(CI sets it); the fast default suite stays a quick local loop.
 """
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -64,6 +69,7 @@ def path_value(lines, prefix):
     return values[0].rstrip('"').split(":")
 
 
+@unittest.skipUnless(os.environ.get("CROS_SLOW_TESTS") == "1", "slow nix eval test; set CROS_SLOW_TESTS=1")
 @unittest.skipUnless(shutil.which("nix"), "Nix is required to evaluate home.nix")
 class SessionPathTest(unittest.TestCase):
     @classmethod

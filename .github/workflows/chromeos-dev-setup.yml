@@ -35,6 +35,10 @@ jobs:
             sh -s -- install --no-confirm
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
       - name: Unit tests
+        # Slower nix-eval/build/container tests are opt-in locally
+        # (CROS_SLOW_TESTS); CI always runs the full suite.
+        env:
+          CROS_SLOW_TESTS: "1"
         run: |
           python3 -m unittest discover -s chromeos-dev-setup/tests -p 'test_*.py'
           python3 -m unittest discover -s nixpkgs/kakaotalk/tests -p 'test_*.py'

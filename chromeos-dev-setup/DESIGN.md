@@ -412,7 +412,11 @@ and removal condition (`github-pr`/`github-issue` with repo and number, or
 GitHub Actions on pushes and pull requests touching `chromeos-dev-setup/` or
 `nixpkgs/kakaotalk/`: unit tests, pure evaluation of
 `homeConfigurations.ci.activationPackage.drvPath`, and `nix build .#system-deb`.
-A full Home Manager build is out of scope for hosted runners.
+A full Home Manager build is out of scope for hosted runners. The slow
+tests (whole-configuration `nix eval`,The package builds behind
+`test_system_deb`, the podman container installs) run only under
+`CROS_SLOW_TESTS=1`, which CI sets; the default local suite skips them so
+the edit-test loop stays quick on a loaded machine.
 
 ## Decisions
 

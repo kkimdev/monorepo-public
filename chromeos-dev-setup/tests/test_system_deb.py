@@ -6,9 +6,15 @@ container and are skipped when podman is unavailable.
 
 Run with:
     python3 -m unittest discover -s chromeos-dev-setup/tests -p 'test_system_deb.py' -v
+
+Slow: both classes build the .deb with nix (the container class also pulls
+and boots debian:trixie). Skipped unless CROS_SLOW_TESTS=1 (CI sets it);
+the fast default suite stays a quick local loop. The POSIX-sh syntax check
+below needs no build and always runs.
 """
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -91,6 +97,7 @@ def deb_field(deb, field):
     return run(["dpkg-deb", "-f", str(deb), field]).stdout.strip()
 
 
+@unittest.skipUnless(os.environ.get("CROS_SLOW_TESTS") == "1", "slow nix build test; set CROS_SLOW_TESTS=1")
 @unittest.skipUnless(shutil.which("nix"), "Nix is required to build the package")
 class PackageBuildTest(unittest.TestCase):
     @classmethod
@@ -157,6 +164,9 @@ class PackageBuildTest(unittest.TestCase):
                 deb_field(build_deb(copy), "Version"),
             )
 
+class MaintainerScriptSyntaxTest(unittest.TestCase):
+    """POSIX-sh syntax of the maintainer scripts; no build, always fast."""
+
     def test_maintainer_scripts_are_valid_posix_sh(self):
         for script in (
             SYSTEM / "tree/DEBIAN/postinst",
@@ -173,6 +183,7 @@ class PackageBuildTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless(os.environ.get("CROS_SLOW_TESTS") == "1", "slow podman container test; set CROS_SLOW_TESTS=1")
 @unittest.skipUnless(shutil.which("nix"), "Nix is required to build the package")
 @unittest.skipUnless(PODMAN, "podman is required for container tests")
 class PackageContainerTest(unittest.TestCase):
