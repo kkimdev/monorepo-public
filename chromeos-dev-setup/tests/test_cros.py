@@ -152,8 +152,18 @@ if name == "nix":
     if subcommand == "run":
         sys.exit(int(variable("CROS_TEST_RUN_EXIT", "0")))
     if subcommand == "flake" and args[1:2] in (["update"], ["lock"]):
-        flake = args[args.index("--flake") + 1]
-        lock = Path(flake) / "flake.lock"
+        # `nix flake update` takes the flake via --flake; `nix flake lock`
+        # takes it as the final positional argument and has no --flake flag.
+        # The (candidate) lock to write is --output-lock-file, else the
+        # flake's own flake.lock.
+        if "--flake" in args:
+            flake = args[args.index("--flake") + 1]
+        else:
+            flake = args[-1]
+        if "--output-lock-file" in args:
+            lock = Path(args[args.index("--output-lock-file") + 1])
+        else:
+            lock = Path(flake) / "flake.lock"
         data = json.loads(lock.read_text())
         # --override-input NAME github:OWNER/REPO/REV pins NAME to REV.
         pinned = set()
@@ -238,6 +248,9 @@ DEFAULT_LOCK = {
     "root": "root",
     "version": 7,
 }
+
+
+DEFAULT_LOCK_TEXT = json.dumps(DEFAULT_LOCK, indent=2) + "\n"
 
 
 def epoch(text):
@@ -939,13 +952,17 @@ class Bump(CrosTestCase):
         self.assertEqual(self.git("-C", str(self.repo), "rev-parse", "HEAD").stdout, head)
         self.assertEqual(self.matching(lambda a: a[:2] == ["nix", "run"]), [])
         # nixpkgs keeps its commit (the cooldown candidate is older); the
-        # path inputs are updated without a cooldown.
+        # path inputs are updated without a cooldown. The update writes a
+        # candidate lock beside the real one, never the real lock in place.
         self.assertIn("cooldown: nixpkgs keeps its locked commit", result.stderr)
-        self.assertIn(
-            ["nix", "flake", "update", "--accept-flake-config", "kakaotalk", "host",
-             "--flake", str(self.repo / "chromeos-dev-setup")],
-            self.argvs(),
-        )
+        # The candidate's random suffix differs per run; check everything but it.
+        [update] = [argv for argv in self.argvs() if argv[:3] == ["nix", "flake", "update"]]
+        self.assertEqual(update[:7], ["nix", "flake", "update", "--accept-flake-config",
+                                      "kakaotalk", "host", "--output-lock-file"])
+        self.assertTrue(update[7].startswith(
+            str(self.repo / "chromeos-dev-setup" / ".flake.lock.cros.")), update)
+        self.assertEqual(update[8:], ["--flake", str(self.repo / "chromeos-dev-setup")])
+        self.assertEqual(self.lock.read_text(), DEFAULT_LOCK_TEXT)
 
     def test_changed_lock_applies_and_commits_only_the_lock(self):
         original = self.lock.read_bytes()
@@ -1019,11 +1036,14 @@ class Bump(CrosTestCase):
         self.assertEqual(result.returncode, 0, self.output(result))
         update = next(argv for argv in self.argvs() if argv[:3] == ["nix", "flake", "update"])
         self.assertEqual(
-            update,
+            update[:9],
             ["nix", "flake", "update", "--accept-flake-config", "kakaotalk",
              "--override-input", "nixpkgs", "github:NixOS/nixpkgs/" + "c" * 40,
-             "--flake", str(self.repo / "chromeos-dev-setup")],
+             "--output-lock-file"],
         )
+        self.assertTrue(update[9].startswith(
+            str(self.repo / "chromeos-dev-setup" / ".flake.lock.cros.")), update)
+        self.assertEqual(update[10:], ["--flake", str(self.repo / "chromeos-dev-setup")])
         self.assertNotIn(["host"], [argv[4:5] for argv in self.argvs() if argv[:3] == ["nix", "flake", "update"]])
 
     def test_cooldown_asks_github_for_the_newest_commit_before_the_cutoff(self):
@@ -1037,19 +1057,27 @@ class Bump(CrosTestCase):
         age = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - cutoff
         self.assertAlmostEqual(age.total_seconds() / 86400, 7, delta=0.01)
         # Only the pinned input: `nix flake lock`, never an update of everything.
+        # `nix flake lock` takes the flake as a positional argument (it has
+        # no --flake flag, which the old cros passed and Nix rejected).
         [lock] = [argv for argv in self.argvs() if argv[:2] == ["nix", "flake"]]
         self.assertEqual(lock[:3], ["nix", "flake", "lock"])
+        self.assertNotIn("--flake", lock)
+        self.assertEqual(lock[-1], str(self.repo / "chromeos-dev-setup"))
+        output_at = lock.index("--output-lock-file")
+        self.assertTrue(lock[output_at + 1].startswith(
+            str(self.repo / "chromeos-dev-setup" / ".flake.lock.cros.")), lock)
         self.assertIn("cooldown: nixpkgs at " + "c" * 40, result.stderr)
 
     def test_no_cooldown_updates_every_input_without_github(self):
         result = self.run_cros("bump", "--no-cooldown")
         self.assertEqual(result.returncode, 0, self.output(result))
         self.assertEqual(self.matching(lambda a: a[0] == "curl"), [])
-        self.assertIn(
-            ["nix", "flake", "update", "--accept-flake-config", "nixpkgs", "kakaotalk",
-             "host", "--flake", str(self.repo / "chromeos-dev-setup")],
-            self.argvs(),
-        )
+        [update] = [argv for argv in self.argvs() if argv[:3] == ["nix", "flake", "update"]]
+        self.assertEqual(update[:8], ["nix", "flake", "update", "--accept-flake-config",
+                                      "nixpkgs", "kakaotalk", "host", "--output-lock-file"])
+        self.assertTrue(update[8].startswith(
+            str(self.repo / "chromeos-dev-setup" / ".flake.lock.cros.")), update)
+        self.assertEqual(update[9:], ["--flake", str(self.repo / "chromeos-dev-setup")])
         message = self.git("-C", str(self.repo), "log", "-1", "--format=%B").stdout
         self.assertNotIn("Cooldown:", message)
 
@@ -1061,11 +1089,12 @@ class Bump(CrosTestCase):
         result = self.run_cros("bump", "nixpkgs")
         self.assertEqual(result.returncode, 0, self.output(result))
         self.assertEqual(self.matching(lambda a: a[0] == "curl"), [])
-        self.assertIn(
-            ["nix", "flake", "update", "--accept-flake-config", "nixpkgs",
-             "--flake", str(self.repo / "chromeos-dev-setup")],
-            self.argvs(),
-        )
+        [update] = [argv for argv in self.argvs() if argv[:3] == ["nix", "flake", "update"]]
+        self.assertEqual(update[:6], ["nix", "flake", "update", "--accept-flake-config",
+                                      "nixpkgs", "--output-lock-file"])
+        self.assertTrue(update[6].startswith(
+            str(self.repo / "chromeos-dev-setup" / ".flake.lock.cros.")), update)
+        self.assertEqual(update[7:], ["--flake", str(self.repo / "chromeos-dev-setup")])
 
     def test_github_failure_changes_nothing(self):
         head = self.git("-C", str(self.repo), "rev-parse", "HEAD").stdout
@@ -1140,6 +1169,50 @@ class Bump(CrosTestCase):
         self.assertIn("cannot fast-forward", result.stderr)
         self.assertEqual(self.matching(lambda a: a[:2] == ["nix", "flake"]), [])
         self.assertEqual(self.lock.read_bytes(), original)
+        self.assertEqual(self.git("-C", str(self.repo), "rev-parse", "HEAD").stdout, head)
+
+    def test_interrupted_bump_leftovers_are_repaired_before_bumping(self):
+        # A bump stopped by SIGKILL, a VM stop, or power loss cannot run its
+        # EXIT trap: it can leave an orphan candidate lock, an orphan
+        # restore temporary, and (before candidate locks) an empty
+        # flake.lock. The next bump must clean those up itself instead of
+        # refusing the checkout as dirty forever.
+        environment = dict(self.environment)
+        environment["CROS_TEST_UPDATE_CHANGE"] = "0"
+        committed = self.lock.read_text()
+        setup = self.lock.parent
+        (setup / ".flake.lock.cros.orphan").write_text("{}\n")
+        (setup / ".cros-restore.orphan").write_text("{}\n")
+        result = self.run_cros("bump", environment=environment)
+        self.assertEqual(result.returncode, 0, self.output(result))
+        self.assertIn("removed a leftover from an interrupted bump", result.stderr)
+        self.assertEqual(sorted(p.name for p in setup.iterdir()),
+                         ["flake.lock", "flake.nix", "host-example"])
+
+        self.lock.write_text("")
+        result = self.run_cros("bump", environment=environment)
+        self.assertEqual(result.returncode, 0, self.output(result))
+        self.assertIn("restoring it from HEAD", result.stderr)
+        self.assertEqual(self.lock.read_text(), committed)
+
+        self.lock.write_text("not json\n")
+        result = self.run_cros("bump", environment=environment)
+        self.assertEqual(result.returncode, 0, self.output(result))
+        self.assertEqual(self.lock.read_text(), committed)
+
+    def test_update_failure_keeps_the_real_lock_and_removes_the_candidate(self):
+        # The update writes a candidate lock; a failing update must leave
+        # the real lock byte-identical and no candidate behind.
+        head = self.git("-C", str(self.repo), "rev-parse", "HEAD").stdout
+        original = self.lock.read_bytes()
+        environment = dict(self.environment)
+        environment["CROS_TEST_UPDATE_EXIT"] = "1"
+        result = self.run_cros("bump", environment=environment)
+        self.assertEqual(result.returncode, 1, self.output(result))
+        self.assertEqual(self.lock.read_bytes(), original)
+        self.assertEqual(
+            [p.name for p in self.lock.parent.iterdir()
+             if p.name.startswith(".flake.lock.cros.")], [])
         self.assertEqual(self.git("-C", str(self.repo), "rev-parse", "HEAD").stdout, head)
 
     def test_refuses_non_main_and_dirty_checkouts(self):

@@ -97,6 +97,32 @@ resolve_checkout() {
 # A directory inside a Git checkout is a git+file flake reference.
 flake_dir() { printf '%s/%s' "$1" "$SETUP_SUBDIR"; }
 
+# Removes this command's own leftover temporaries and restores a lock file
+# that an interrupted earlier bump left empty or invalid. The EXIT trap in
+# guard_file cannot catch SIGKILL, a VM stop, or power loss, and `nix flake
+# update` used to write the real lock in place, so such a stop could leave
+# the checkout with an empty flake.lock that every later command refused.
+# An empty or unparseable lock is never a meaningful edit, and HEAD holds
+# the last lock that was applied and published, so restore it from there.
+# Only on main: bump is the only command that writes the lock, and it
+# requires main anyway.
+repair_interrupted_lock() {
+  local root="$1" lock="$1/$SETUP_SUBDIR/flake.lock" stale
+  for stale in "$root/$SETUP_SUBDIR"/.flake.lock.cros.* "$root/$SETUP_SUBDIR"/.cros-restore.*; do
+    [[ -e "$stale" ]] || continue
+    rm -f -- "$stale"
+    log "removed a leftover from an interrupted bump: $stale"
+  done
+  if [[ -s "$lock" ]] && jq -e '.nodes.root' "$lock" >/dev/null 2>&1; then
+    return 0
+  fi
+  [[ "$(git -C "$root" symbolic-ref --quiet --short HEAD || true)" == main ]] || return 0
+  git -C "$root" cat-file -e "HEAD:$SETUP_SUBDIR/flake.lock" 2>/dev/null ||
+    die "no flake.lock exists in HEAD to restore the interrupted one from"
+  log "flake.lock is empty or invalid; restoring it from HEAD (an earlier bump was interrupted)"
+  git -C "$root" checkout HEAD -- "$SETUP_SUBDIR/flake.lock"
+}
+
 # Sparse checkouts must contain every repository path the flake reads: the
 # setup directory plus the relative path inputs recorded in flake.lock.
 ensure_sparse_paths() {
@@ -121,11 +147,17 @@ require_clean_main() {
 
 # ---------------------------------------------------------------- rollback
 # A command that changes a file before work that can fail guards it: any exit
-# before keep_file (a failure, Ctrl-C) puts the saved copy back atomically and
-# logs the note. One guarded file per run.
+# before keep_file (a failure, Ctrl-C, a closed terminal) puts the saved copy
+# back atomically and logs the note. One guarded file per run. GUARDED_TMP is
+# an optional second file (a candidate lock) that the exit path removes.
+# SIGKILL and power loss cannot be trapped; callers that must survive them
+# avoid exposing the guarded file to such a stop in the first place (bump
+# updates a candidate lock and renames it over the real one) and repair any
+# leftover state at startup (repair_interrupted_lock).
 GUARDED_FILE=""
 GUARDED_COPY=""
 GUARDED_NOTE=""
+GUARDED_TMP=""
 
 guard_file() {
   local copy
@@ -137,16 +169,24 @@ guard_file() {
   trap restore_guarded_file EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  trap 'exit 131' QUIT
 }
 
 keep_file() { GUARDED_FILE=""; }
 
 restore_guarded_file() {
   local tmp
+  if [[ -n "$GUARDED_TMP" ]]; then
+    rm -f -- "$GUARDED_TMP"
+    GUARDED_TMP=""
+  fi
   [[ -n "$GUARDED_COPY" ]] || return 0
   if [[ -n "$GUARDED_FILE" ]] && ! cmp -s -- "$GUARDED_COPY" "$GUARDED_FILE"; then
     tmp="$(mktemp "$(dirname -- "$GUARDED_FILE")/.cros-restore.XXXXXX")"
     cp -- "$GUARDED_COPY" "$tmp"
+    # Keep the file's mode: mktemp's 0600 would otherwise replace it.
+    chmod --reference="$GUARDED_FILE" "$tmp" 2>/dev/null || chmod 600 "$tmp"
     mv -f -- "$tmp" "$GUARDED_FILE"
     log "$GUARDED_NOTE"
   fi
@@ -564,7 +604,7 @@ plan_cooldown() {
 }
 
 cmd_bump() {
-  local root head lock previous before after inputs packages workarounds message
+  local root head lock previous candidate before after inputs packages workarounds message
   local cutoff argument plan action name url when names=() update=() overrides=()
   cutoff="$(date -u -d "$COOLDOWN_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
   for argument in "$@"; do
@@ -575,6 +615,10 @@ cmd_bump() {
     esac
   done
   root="$(resolve_checkout "")"
+  # An earlier bump stopped by SIGKILL or a VM stop cannot have restored
+  # anything; put its leftovers (and an empty lock) back before judging the
+  # checkout clean.
+  repair_interrupted_lock "$root"
   require_clean_main "$root"
   # The commit comes last; fail now rather than after the update and apply.
   git -C "$root" var GIT_COMMITTER_IDENT >/dev/null 2>&1 ||
@@ -603,13 +647,26 @@ cmd_bump() {
       keep) log "cooldown: $name keeps its locked commit ($url), newer than the cutoff" ;;
     esac
   done <<<"$plan"
-  # `nix flake update` without names would update every input.
+  # `nix flake update` without names would update every input. Both forms
+  # write a candidate lock beside the real one (--output-lock-file) instead
+  # of truncating the real lock in place: a stop that SIGKILL or power loss
+  # makes untrappable then leaves the previous lock intact, and the orphan
+  # candidate is removed by the exit trap or the next bump's
+  # repair_interrupted_lock. `nix flake lock` takes the flake as a
+  # positional argument; it has no --flake flag.
+  candidate="$(mktemp "$(dirname -- "$lock")/.flake.lock.cros.XXXXXX")"
+  GUARDED_TMP="$candidate"
+  cp -- "$previous" "$candidate"
   if ((${#update[@]})); then
-    nix flake update "${NIX_FLAGS[@]}" "${update[@]}" "${overrides[@]}" --flake "$(flake_dir "$root")"
+    nix flake update "${NIX_FLAGS[@]}" "${update[@]}" "${overrides[@]}" \
+      --output-lock-file "$candidate" --flake "$(flake_dir "$root")"
   elif ((${#overrides[@]})); then
-    nix flake lock "${NIX_FLAGS[@]}" "${overrides[@]}" --flake "$(flake_dir "$root")"
+    nix flake lock "${NIX_FLAGS[@]}" "${overrides[@]}" \
+      --output-lock-file "$candidate" "$(flake_dir "$root")"
   fi
-  if cmp -s -- "$previous" "$lock"; then
+  jq -e '.nodes.root' "$candidate" >/dev/null ||
+    die "the updated lock file is not valid; keeping the previous flake.lock"
+  if cmp -s -- "$previous" "$candidate"; then
     log "flake inputs are already current"
     if [[ "$(git -C "$root" rev-parse HEAD)" != "$head" ]]; then
       log "applying the commits pulled from origin/main"
@@ -620,6 +677,13 @@ cmd_bump() {
     fi
     return 0
   fi
+  # Install the validated candidate atomically (same directory, so rename).
+  # From here the exit trap still restores the previous lock if apply or the
+  # commit fails; an untrappable stop now leaves the new, valid lock in the
+  # dirty checkout, where `git diff` shows exactly what was about to commit.
+  chmod --reference="$lock" "$candidate"
+  mv -f -- "$candidate" "$lock"
+  GUARDED_TMP=""
   CROS_NO_REMINDERS=1 nix run "${NIX_FLAGS[@]}" "$(flake_dir "$root")#cros" -- apply ||
     die "apply failed with the updated inputs"
   after="$(readlink -f "$HM_PROFILE" 2>/dev/null || true)"

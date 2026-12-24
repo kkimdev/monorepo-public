@@ -68,8 +68,14 @@ The flake is evaluated from the checkout itself:
   llm-agents pins (`nixpkgs.follows = "llm-agents/nixpkgs"`), so llm-agents'
   binary cache matches and no second package set is installed. It moves with
   `cros bump llm-agents`; `cros bump nixpkgs` matches nothing.
-- `flake.lock` is read and updated in place; nothing is copied to a staging
-  directory.
+- `flake.lock` is read in place. `cros bump` writes the updated lock to a
+  candidate file beside it (`--output-lock-file`) and renames that over
+  `flake.lock` only after validating it, never truncating the real lock in
+  place: a stop that no trap can catch (SIGKILL, VM stop, power loss) then
+  leaves the previous lock intact. The next `bump` removes any orphaned
+  candidate and restores an empty or invalid lock from `HEAD` before it
+  insists on a clean checkout, so one interrupted bump cannot wedge every
+  later command.
 - `nixpkgs/kakaotalk` is the input `path:../nixpkgs/kakaotalk`, so a change to
   the package ships with the commit that makes it, without a lock bump.
 - New files must be tracked by Git (`git add`) to be visible to Nix.
@@ -172,7 +178,7 @@ has read the whole script before any command can read the piped stdin.
 | `cros apply` | Add sparse paths, build the system package, refresh host data, build Home Manager, then install the system package if changed, activate Home Manager, link that generation's GPU drivers if `/run/opengl-driver` points elsewhere (Home Manager's `non-nixos-gpu-setup`, which needs sudo; Home Manager itself only warns), and start inactive desktop services (units systemd has not loaded are skipped). A failed build changes nothing on the system; if a build or activation fails (or is interrupted), the previous host data is restored, so the machine keeps following its previous checkout. |
 | `cros check` | Build the system package and the Home Manager configuration without installing or activating anything, then report whether this machine already runs that build (installed package version, active Home Manager generation, GPU driver link). |
 | `cros audit` | Report what drifted or got worse without a build: third-party inputs the lock took before the 7-day cooldown, package downgrades between the previous and active generation, and Debian security updates `sync` has not installed yet. Exits 1 when it finds any. Uses only local data. |
-| `cros bump [--no-cooldown] [input…]` | Maintainer: requires a clean `main` and a Git identity; `git pull --ff-only` (so the commit can be published), update the inputs with a 7-day cooldown (below), `apply`, print input and package-version changes and workaround status, commit only `flake.lock`. When inputs are already current but the pull brought commits, it applies them. Does not push. |
+| `cros bump [--no-cooldown] [input…]` | Maintainer: first repairs leftovers of an interrupted earlier bump (orphan candidate/restore temporaries, an empty or invalid `flake.lock` restored from `HEAD`), then requires a clean `main` and a Git identity; `git pull --ff-only` (so the commit can be published), update the inputs with a 7-day cooldown (below) into a candidate lock that is validated and renamed over `flake.lock`, `apply`, print input and package-version changes and workaround status, commit only `flake.lock`. When inputs are already current but the pull brought commits, it applies them. Does not push. |
 | `cros publish` | Maintainer: requires a clean `main` that is ahead of and descends from `origin/main`; push. |
 | `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. |
 | `cros reset [--hard]` | Start inactive desktop services; `--hard` restarts them (closes GUI apps). |
@@ -185,7 +191,10 @@ after any command prints help without running the command.
 Update cooldown: `bump` moves each third-party GitHub input only to its
 newest commit at least 7 days old, found through the GitHub commits API
 (`until=<cutoff>` on the input's branch) and locked with
-`--override-input`, which keeps the input's URL in `flake.nix`. An input whose
+`--override-input`, which keeps the input's URL in `flake.nix`. When every
+named input is pinned this way (the `nix flake lock` path, which takes the
+flake as a positional argument — it has no `--flake` flag), the candidate
+lock is built the same way and renamed over `flake.lock`. An input whose
 locked commit is already newer stays. Path inputs (this repository) and GitHub
 inputs owned by the owner of `origin` (sommelier-rs) update immediately, and
 `--no-cooldown` skips the cooldown for urgent fixes. nixpkgs follows
