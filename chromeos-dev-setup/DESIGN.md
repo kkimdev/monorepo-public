@@ -102,6 +102,7 @@ tree and the recipe that builds it).
   `/usr/lib/udev/rules.d/51-cros-android.rules`,
   `/usr/lib/tmpfiles.d/00-cros-tmp.conf` (sorts before systemd's `tmp.conf`, so
   its `/tmp` line wins), `/usr/lib/systemd/system/tmp.mount.d/50-cros-disk-backed.conf`,
+  `/usr/lib/systemd/system/nix-daemon.service.d/50-cros-memory.conf` (below),
   and the two settings scripts `nix-daemon-settings` and `root-mount`.
 - Debian security and stable updates: Crostini's image lists only
   `<codename> main`, so security fixes would wait for point releases.
@@ -124,8 +125,12 @@ tree and the recipe that builds it).
   `~/.config/nix/nix.conf`, which the client reads but the daemon, the process
   that adds store paths, does not). Determinate Nix's `nix.conf` ends with
   `!include nix.custom.conf`, so the setting survives Nix upgrades; the script
-  replaces any `auto-optimise-store` line, so its value is the effective one,
-  and restarts `nix-daemon` when the file changes.
+  replaces any other line for a setting it owns, so its value is the effective
+  one, and restarts `nix-daemon` when the file changes.
+- Nix build limits: the same script writes `cores = 4` and
+  `max-jobs = max(1, CPUs / 4)`, computed when the package is configured, and
+  the `nix-daemon.service` drop-in sets `MemoryHigh=25%`, `MemoryMax=35%` and
+  `OOMPolicy=continue`. Reasons and numbers are under "Memory".
 - Root filesystem compression:
   `/usr/lib/cros-dev-system/root-mount` owns the root entry of `/etc/fstab`
   (`<device> / btrfs rw,relatime,compress=zstd:3 0 0`). Crostini ships no
@@ -303,13 +308,49 @@ through virtio-balloon. The plan, in phases:
    nobody and earlyoom looped on EPERM against Nix builds), and no
    `--prefer`/`--avoid` (comm names are truncated or renamed by Nix wrappers,
    and +300 outweighed size).
-1. Cap the causes: lab parallelism and VM sizes, Nix `max-jobs`/`cores`, and
+1. Cap the causes: lab parallelism and VM sizes, Nix builds (done, below), and
    launchers that start heavy work in `background-*.slice` scopes.
 2. Isolate: `background.slice` gets `MemoryHigh`/`MemoryMax` and
    systemd-oomd `ManagedOOMMemoryPressure=kill`, so kills happen only inside
    the batch tier; earlyoom is removed. Limits come from phase 0 data.
 3. Only if the interactive tier still runs out: a ranking daemon (size, recent
    growth, idleness) run log-only against recorded incidents first.
+
+Nix build limits (phase 1), from two weeks of phase 0 records (2026-12-11 to
+12-25, 12 CPUs, MemTotal 42.9 GiB, no swap). These were taken with
+Determinate's defaults, `max-jobs = auto` and `cores = 0`, which allow each
+client 12 builds of 12 threads:
+
+| Measured | GiB |
+| --- | --- |
+| Largest single builder tree (`rustc`, 14 processes, summed RSS) | 3.7 |
+| Daemon cgroup, peak anonymous memory | 9.2 |
+| Daemon cgroup, peak including page cache | 14.2 |
+| MemTotal minus balloon, 90th-percentile balloon | 23.0 |
+| User services, 90th-percentile anonymous memory | 12.2 |
+
+- Parallelism, per client: 3 builds of 4 threads fill 12 CPUs once. Few jobs with several
+  cores, rather than the reverse, because each build adds its own peak: three
+  of the largest builder make 11.2 GiB, below `MemoryMax`. The cost is slower
+  graphs of many small builds; substitution has its own limit
+  (`max-substitution-jobs`) and is unaffected.
+- `MemoryHigh=25%` (10.7 GiB) is above the anonymous peak, so past builds would
+  only have lost page cache, and with the user services' 12.2 GiB it fits the
+  23.0 GiB left by a large balloon. Lower values would throttle real builds:
+  without swap, anonymous memory above `MemoryHigh` cannot be reclaimed and
+  the build crawls instead of failing.
+- `MemoryMax=35%` (15.0 GiB) is above everything recorded; it is the hard stop
+  for a runaway build. `OOMPolicy=continue` is required with it: under the
+  default `stop`, one killed builder stops the daemon and fails every client's
+  build.
+- Percentages follow each machine's MemTotal, which the balloon does not
+  change; the CPU-derived values do the same for parallelism.
+- `max-jobs` and `cores` apply to each client separately, and a client can
+  override them (verified with `--cores`), so several agents building at once
+  add up. The cgroup limits are the machine-wide bound. Evaluation runs in the
+  client, outside both.
+- These limits do not address the user services, whose anonymous memory
+  reached 38.3 GiB while the daemon used under 1 GiB.
 
 ## Updates for Nix-managed apps
 
@@ -433,6 +474,7 @@ the edit-test loop stays quick on a loaded machine.
 | In-repo packages | relative path | GitHub URL + lock bump |
 | Root configuration | local Debian package | marker files; system-manager; imperative script; manifest file; systemd-confext; Ansible |
 | Store deduplication | daemon-side `auto-optimise-store` in `/etc/nix/nix.custom.conf`, owned by the system package | `nix.settings` in `home.nix` (writes the client config; the daemon adds store paths, so it would not apply); NixOS-style system settings (no NixOS); relying on `cros clean` alone (the store stays unoptimised between runs) |
+| Nix build limits | `max-jobs`/`cores` from the CPU count in `/etc/nix/nix.custom.conf`, and a percentage `MemoryHigh`/`MemoryMax` drop-in with `OOMPolicy=continue`, both owned by the system package | `nix.settings` in `home.nix` (each user's client only) and a Home Manager unit (cannot limit a system service); parallelism limits alone (a client can override them, and one build can still run away); absolute sizes (machines differ); editing `nix-daemon.service` (Determinate's file) |
 | Root filesystem compression | btrfs `compress=zstd:3` on `/` through an fstab entry owned by the system package, remounted immediately and again by `systemd-remount-fs` at boot | no compression (the store is the largest text/binary tree on the disk); `compress-force` (wastes CPU on already-compressed data with no space gain); a systemd remount unit (reimplements `systemd-remount-fs`); per-subvolume mounts (more units for the same filesystem-wide option); re-compressing everything with a live-root defrag (riskier than the space is worth) |
 | Login shell | bash execs zsh | `chsh` to the Nix zsh (terminal fails to open if the profile breaks) |
 | Desktop entries | Home Manager links | `rm -rf` + copy (deletes unrelated entries); own manifest |
