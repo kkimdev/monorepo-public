@@ -388,6 +388,12 @@ still use every idle core. The UI scope then stalled 4% of the time.
 - Rootless: transient scopes are created with `StartTransientUnit` (`PIDs`),
   and later moves write `cgroup.procs` inside `user@<uid>.service`, which the
   user owns. `AttachProcessesToUnit` is refused for non-delegated units.
+  A scope whose processes die (OOM-kill) leaves a failed unit with no
+  cgroup but a loaded name that rejects re-creation; the guard asks
+  systemd for the unit's `ActiveState` (not just cgroup existence) and
+  `ResetFailedUnit`s such a residue before recreating it on demand.
+  Empty-process transient units are never created (systemd accepts the
+  job yet leaves the unit not-found).
 - Failure is safe: if it stops or misclassifies, a process keeps normal
   priority, which is the state without it. Stopping it returns the UI
   processes to normal priority.

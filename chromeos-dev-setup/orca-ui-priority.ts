@@ -16,6 +16,20 @@
  * scope; it looks for UI processes outside it every 30 s, or every 5 s while
  * the scope is absent (Orca not running or restarted). On stop, the UI
  * processes move to orca-work.scope, i.e. back to normal priority.
+ *
+ * A scope's cgroup is created by systemd asynchronously (StartTransientUnit
+ * only queues the job), so "no cgroup directory" is not the same as "no
+ * live unit": a failed residue (e.g. orcaui.scope after its processes were
+ * OOM-killed, when systemd removes the cgroup but keeps the failed unit
+ * loaded) also has no directory, and re-creating it would fail forever
+ * against the residue. `scopeState` therefore asks systemd itself, and
+ * `ensureScope` clears a failed residue (ResetFailed) before recreating
+ * it when a process actually needs the scope (or `repairFailed` clears it
+ * proactively on each search tick). Finally, an empty-process
+ * StartTransientUnit is never used: with no PIDs systemd would accept the
+ * job yet leave the unit not-found, which wedged both scopes in a
+ * recorded failure (2026-12-25), so empty scopes are simply not created —
+ * `move()` only creates a scope while holding processes to move into it.
  */
 
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
@@ -43,9 +57,35 @@ export const io = {
   attach(cgdir: string, pid: number): void {
     writeFileSync(join(cgdir, "cgroup.procs"), String(pid));
   },
-  busctl(args: string[]): { ok: boolean; stderr: string } {
-    const r = Bun.spawnSync(["busctl", "--user", ...args], { stdout: "ignore", stderr: "pipe" });
-    return { ok: r.exitCode === 0, stderr: r.stderr.toString().trim() };
+  busctl(args: string[]): { ok: boolean; stdout: string; stderr: string } {
+    // A stuck D-Bus call must not wedge the guard loop.
+    const r = Bun.spawnSync(["busctl", "--user", ...args], { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+    return { ok: r.exitCode === 0, stdout: r.stdout.toString().trim(), stderr: r.stderr.toString().trim() };
+  },
+  /**
+   * "active" | "failed" | "absent" for a unit name, from the manager's own
+   * record (GetUnitState is "loaded" both for a live unit and for a failed
+   * residue; ActiveState distinguishes them).
+   */
+  scopeState(scope: string): "active" | "failed" | "absent" {
+    const r = io.busctl([
+      "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+      "org.freedesktop.systemd1.Manager", "GetUnitProperty", "ss", scope, "ActiveState",
+    ]);
+    if (!r.ok) return "absent";
+    const m = r.stdout.match(/"([^"]*)"/);
+    if (!m) return "absent";
+    if (m[1] === "failed") return "failed";
+    return m[1] === "active" ? "active" : "absent";
+  },
+  /** Clear a failed unit so its name can be re-created. */
+  resetFailed(scope: string): boolean {
+    const r = io.busctl([
+      "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+      "org.freedesktop.systemd1.Manager", "ResetFailedUnit", "s", scope,
+    ]);
+    if (!r.ok) io.log(`resetting failed ${scope} failed: ${r.stderr}`);
+    return r.ok;
   },
 };
 
@@ -104,6 +144,24 @@ function startScope(scope: string, slice: string, pids: number[]): boolean {
   return r.ok;
 }
 
+/**
+ * Ensure scope exists as a live unit; return true when its cgroup directory
+ * is ready to attach to. A failed residue is reset first (its name would
+ * otherwise reject re-creation forever). Creation is queued
+ * asynchronously, so a just-created scope reports false this tick and the
+ * next one sees the directory. An empty live scope needs no PIDs.
+ */
+function ensureScope(scope: string, slice: string, dir: string, pids: number[]): boolean {
+  if (existsSync(dir)) return true;
+  const state = io.scopeState(scope);
+  if (state === "failed") {
+    io.resetFailed(scope);
+    return startScope(scope, slice, pids);
+  }
+  if (state === "active") return false; // cgroup not created yet
+  return startScope(scope, slice, pids);
+}
+
 export class Guard {
   readonly uiDir: string;
   readonly workDir: string;
@@ -116,9 +174,9 @@ export class Guard {
   /** Move pids into cgdir, creating its scope when absent; count moved. */
   move(pids: number[], cgdir: string, scope: string, slice: string): number {
     if (pids.length === 0) return 0;
-    if (!existsSync(cgdir)) {
+    if (!ensureScope(scope, slice, cgdir, pids)) {
       // systemd creates the cgroup asynchronously; the next tick sees it.
-      return startScope(scope, slice, pids) ? pids.length : 0;
+      return 0;
     }
     let moved = 0;
     for (const pid of pids) {
@@ -136,7 +194,13 @@ export class Guard {
   uiOutside(): number[] {
     const inside = new Set(procs(this.uiDir));
     const found: number[] = [];
-    for (const name of readdirSync(paths.proc)) {
+    let names: string[];
+    try {
+      names = readdirSync(paths.proc);
+    } catch {
+      return [];
+    }
+    for (const name of names) {
       if (!/^\d+$/.test(name)) continue;
       const pid = Number(name);
       if (inside.has(pid) || !isUi(pid)) continue;
@@ -149,7 +213,18 @@ export class Guard {
   find(): number {
     const n = this.move(this.uiOutside(), this.uiDir, UI_SCOPE, UI_SLICE);
     if (n) io.log(`prioritized ${n} Orca UI processes`);
+    // Lazily recreated when a process actually needs them: creating an
+    // empty scope eagerly would fight Orca being absent, and a failed
+    // residue is cleared by ensureScope at that moment anyway.
+    this.repairFailed();
     return existsSync(this.uiDir) ? FIND_IDLE_MS : FIND_EMPTY_MS;
+  }
+
+  /** Clear failed scope residues so the next move recreates them live. */
+  repairFailed(): void {
+    for (const [scope, dir] of [[UI_SCOPE, this.uiDir], [WORK_SCOPE, this.workDir]] as const) {
+      if (!existsSync(dir) && io.scopeState(scope) === "failed") io.resetFailed(scope);
+    }
   }
 
   evict(): void {

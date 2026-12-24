@@ -17,6 +17,8 @@ const UI = `${USER}/orcaui.slice/orcaui.scope`;
 
 let tmp: string;
 let busctlCalls: string[][];
+let scopeStates: Record<string, "active" | "failed" | "absent">;
+let resetCalls: string[];
 let guard: prio.Guard;
 const saved = { ...prio.io };
 
@@ -50,7 +52,7 @@ function fakeBusctl(args: string[]) {
   const [scope, slice, count] = [args[6], args[14], Number(args[17])];
   const target = cgroup(`${USER}/${slice}/${scope}`);
   for (const pid of args.slice(18, 18 + count).map(Number)) fakeAttach(target, pid);
-  return { ok: true, stderr: "" };
+  return { ok: true, stdout: "", stderr: "" };
 }
 
 const members = (dir: string) => prio.procs(dir).sort((a, b) => a - b);
@@ -61,7 +63,19 @@ beforeEach(() => {
   prio.paths.proc = join(tmp, "proc");
   prio.paths.cgroup = join(tmp, "cgroup");
   busctlCalls = [];
-  Object.assign(prio.io, { attach: fakeAttach, busctl: fakeBusctl, log: () => {} });
+  resetCalls = [];
+  scopeStates = {};
+  Object.assign(prio.io, {
+    attach: fakeAttach,
+    busctl: fakeBusctl,
+    log: () => {},
+    scopeState: (scope: string) => scopeStates[scope] ?? "absent",
+    resetFailed: (scope: string) => {
+      resetCalls.push(scope);
+      scopeStates[scope] = "absent";
+      return true;
+    },
+  });
   guard = new prio.Guard(join(prio.paths.cgroup, USER));
 });
 
@@ -150,6 +164,37 @@ test("a gone or foreign pid does not stop a move", () => {
   };
   expect(guard.move([99, 20], guard.workDir, prio.WORK_SCOPE, prio.WORK_SLICE)).toBe(1);
   expect(members(guard.workDir)).toEqual([20]);
+});
+
+test("a failed UI scope residue is reset on search, recreated on demand", () => {
+  // orcaui.scope's processes were OOM-killed: systemd removed the cgroup
+  // (uiDir absent) but kept the failed unit loaded, so re-creation alone
+  // would fail forever. find() clears the residue; the next UI process
+  // recreates the scope live (no empty-scope creation).
+  scopeStates[prio.UI_SCOPE] = "failed";
+  expect(guard.find()).toBe(prio.FIND_EMPTY_MS);
+  expect(resetCalls).toEqual([prio.UI_SCOPE]);
+  expect(busctlCalls).toEqual([]);
+  processAt(10, ORCA, UI_ENV, APP_SCOPE);
+  guard.find();
+  expect(members(guard.uiDir)).toEqual([10]);
+});
+
+test("a failed scope does not wedge move: reset, then recreate with pids", () => {
+  scopeStates[prio.UI_SCOPE] = "failed";
+  processAt(10, ORCA, UI_ENV, APP_SCOPE);
+  guard.find();
+  expect(resetCalls).toEqual([prio.UI_SCOPE]);
+  expect(members(guard.uiDir)).toEqual([10]);
+});
+
+test("an active scope whose cgroup is not ready yet is not recreated", () => {
+  // StartTransientUnit queues the job; cgroup appears a tick later.
+  scopeStates[prio.UI_SCOPE] = "active";
+  processAt(10, ORCA, UI_ENV, APP_SCOPE);
+  guard.find();
+  expect(busctlCalls).toEqual([]);
+  expect(members(guard.uiDir)).toEqual([]);
 });
 
 test("cgroupOf reads the live cgroup v2 /proc format", () => {
