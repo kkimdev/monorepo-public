@@ -294,6 +294,13 @@ in
     };
   };
 
+  # A kernel OOM kill ends only the process it picked, not the whole unit
+  # (systemd's default, `stop`): one scope can hold many independent sessions.
+  # A unit that needs all-or-nothing sets its own OOMPolicy=. Covers every
+  # user unit without Delegate=, running ones included, from the daemon-reload
+  # in `cros apply`. Checks and rollback: DESIGN.md ("Memory").
+  systemd.user.settings.Manager.DefaultOOMPolicy = "continue";
+
   # Records per-cgroup memory, pressure, balloon size and the largest process
   # trees every 10 s to ~/.local/state/memory-recorder (format: the script's
   # docstring), so incidents can be replayed. One Python process that never

@@ -311,6 +311,59 @@ through virtio-balloon. The plan, in phases:
 3. Only if the interactive tier still runs out: a ranking daemon (size, recent
    growth, idleness) run log-only against recorded incidents first.
 
+### OOM kills and units
+
+systemd reacts to a kernel OOM kill inside a unit by stopping the whole unit
+(`DefaultOOMPolicy=stop`), however many independent sessions the unit holds.
+On 2026-12-25 the scopes of Orca's UI and of one agent session both failed
+with `oom-kill` this way (earlyoom also signalled an Orca process in the same
+minute, so the policy is not the only cause of the UI's end). `home.nix` sets
+`DefaultOOMPolicy=continue` for the user manager instead, so a kill costs only
+the process the kernel chose. It is a manager default, not a list of units: it
+covers every service and scope without `Delegate=` (those already default to
+`continue`), including transient scopes other programs create, and a unit that
+is only useful whole sets `OOMPolicy=stop` or `kill` itself.
+
+Home Manager writes it to `~/.config/systemd/user.conf`, the per-user location
+systemd documents. That file replaces `/etc/systemd/user.conf` (all comments on
+Debian) for this user; `user.conf.d` drop-ins in `/etc`, `/run` and `/usr/lib`
+still apply and win over it. The `daemon-reload` during activation applies it
+to running units too, without restarting them.
+
+What changes for each kind of unit, checked on systemd 257:
+
+- Service whose main process is killed: still fails, and `Restart=` still
+  works. The result is `signal`, not `oom-kill`.
+- Service whose helper is killed: keeps running without the helper. If it
+  cannot recover on its own, that unit needs `OOMPolicy=stop`.
+- Scope: the other processes keep running. If the killed process was their
+  parent they stay as orphans and keep their memory until the scope is
+  stopped, so less memory is freed per kill and the kernel may kill again.
+
+It does not change what earlyoom does: its signals are not kernel OOM kills, so
+neither policy reacts to them.
+
+Check after `cros apply`. The probe is a throwaway scope with its own 64 MiB
+limit, so the OOM kill stays inside it:
+
+```bash
+systemctl --user show -p DefaultOOMPolicy   # DefaultOOMPolicy=continue
+oom_probe() {
+  systemd-run --user --scope --quiet -p MemoryMax=64M -p MemorySwapMax=0 "$@" \
+    bash -c 'tail /dev/zero; echo "child exit=$?"; sleep 4; echo survived'
+}
+oom_probe                     # child exit=137, then "survived"
+oom_probe -p OOMPolicy=stop   # terminated before "survived"
+# Units that still stop as a whole; expect only explicit OOMPolicy= settings.
+systemctl --user show '*' --type=service,scope -p Id -p OOMPolicy |
+  grep -B1 -A1 -E 'OOMPolicy=(stop|kill)'
+```
+
+Rollback: revert the setting and run `cros apply`; running units return to
+`stop` at its `daemon-reload`. To undo it at once without a build, remove the
+`~/.config/systemd/user.conf` link and run `systemctl --user daemon-reload`;
+the next `cros apply` puts it back unless the setting is reverted.
+
 ## Updates for Nix-managed apps
 
 Nix pins Orca and the agent CLIs, so their self-updaters cannot install
@@ -445,6 +498,7 @@ the edit-test loop stays quick on a loaded machine.
 | Debian upgrades | `setup.bash` once, then `cros sync` (manual), with security and updates suites | `unattended-upgrades` (security only, or everything) |
 | Memory pressure | phase 0: record per cgroup, earlyoom stopgap without name lists; later a budgeted `background.slice` with systemd-oomd (see Memory) | earlyoom name lists (`--prefer`/`--avoid`); systemd-oomd over all of `user@`/`app.slice` (one Orca scope holds every agent); `below` (aborts when run as a user: it needs root for BPF and `/proc`) |
 | Orca UI CPU priority | `orca-ui-priority`, opt-in per user through `local.nix`: an allow-list keeps Orca's UI processes in a high-weight slice and moves what Orca forks back to normal weight, checked every second, rootless | wrapping the Orca launcher in a slice (agents inherit it); also wrapping each agent command (every new launch path needs a wrapper); a `Delegate=yes` service owning the cgroups (systemd kills the delegated tree on stop); `nice` or `SCHED_RESET_ON_FORK` (nice does not cross cgroups, and the renderer is forked too); netlink proc connector or eBPF for instant events (root, for no measured gain over 1 s); CPU quotas on agents (slows builds even when the UI is idle) |
+| Reaction to a kernel OOM kill | user manager `DefaultOOMPolicy=continue` through `systemd.user.settings` | systemd's `stop` (one kill ends every session in the scope); `OOMPolicy=` per unit (a list to maintain, and other programs create the transient scopes); a `~/.config/systemd/user.conf.d` drop-in (works on systemd 257, but its man page does not list that path); a `/usr/lib/systemd/user.conf.d` drop-in in the system package (root-owned, for a per-user setting) |
 | Reminders | in `cros` output only | shell start, prompt, desktop notifications |
 | CI | tests + pure eval + deb build | full build; none |
 | W1 trusted-users | ensured in code | note only |
