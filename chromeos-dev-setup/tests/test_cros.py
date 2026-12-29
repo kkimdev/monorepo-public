@@ -198,7 +198,7 @@ if name == "curl":
                        "commit": {"committer": {"date": date}}}]))
     sys.exit(0)
 
-if name in {"nix-collect-garbage", "cros-recompress"}:
+if name in {"nix-collect-garbage", "cros-reclaim"}:
     sys.exit(0)
 
 if name == "determinate-nixd":
@@ -299,7 +299,7 @@ class CrosTestCase(unittest.TestCase):
         driver.chmod(0o755)
         for name in (
             "sudo", "apt-get", "dpkg-deb", "dpkg-query", "systemctl", "curl",
-            "determinate-nixd", "gh", "nix", "nix-collect-garbage", "cros-recompress",
+            "determinate-nixd", "gh", "nix", "nix-collect-garbage", "cros-reclaim",
             "find", "rm", "git", "garcon",
         ):
             (self.bin / name).symlink_to(driver)
@@ -1485,8 +1485,8 @@ class CheckAndClean(CrosTestCase):
         self.assertEqual(self.argvs(), [
             ["nix-collect-garbage", "--delete-older-than", "14d"],
             ["nix", "store", "optimise"],
-            ["sudo", str(self.bin / "cros-recompress"), "/"],
-            ["cros-recompress", "/"],
+            ["sudo", str(self.bin / "cros-reclaim"), "/"],
+            ["cros-reclaim", "/"],
         ])
 
 

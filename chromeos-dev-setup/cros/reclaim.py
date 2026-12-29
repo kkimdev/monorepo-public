@@ -1,4 +1,4 @@
-"""Compress what btrfs left uncompressed (`cros clean`). See ../DESIGN.md.
+"""Reclaim space from btrfs (`cros clean`): compress, then share equal files. See ../DESIGN.md.
 
 btrfs compresses new writes only, gives up on a file whose data once did not
 shrink, and cannot shrink a write of one 4 KiB block. So files from before
@@ -6,10 +6,16 @@ compression was on, and files that grow by small writes (chat logs, SQLite
 databases), stay large. Writing them again in one go compresses them; the
 contents do not change, and programs may keep using the files meanwhile.
 
-Usage (as root): recompress.py FOLDER    everything below it on its file system
+Files with equal contents then share one copy on the disk. The kernel compares
+them itself before it shares anything, and a later write to one of them gets
+its own blocks, so nothing tells the files apart from separate ones.
+
+Usage (as root): reclaim.py FOLDER    everything below it on its file system
 """
 
+import collections
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -40,6 +46,11 @@ FS_IOC_GETFLAGS = 0x80086601
 # btrfs never compresses a file with this attribute (`chattr +C`).
 NOCOW = 0x00800000
 FS_IOC_FIEMAP = 0xC020660B
+FIDEDUPERANGE = 0xC0189436
+DEDUPE_HEADER = struct.Struct("=QQHHL")
+DEDUPE_TARGET = struct.Struct("=qQQlL")
+# The most the kernel compares in one call.
+DEDUPE_LENGTH = 16 << 20
 FIEMAP_HEADER = struct.Struct("=QQLLLL")
 FIEMAP_EXTENT = struct.Struct("=QQQQQLLLL")
 EXTENTS = 512
@@ -126,6 +137,118 @@ def pieces(path):
         os.close(descriptor)
 
 
+def sample(path, size):
+    """(digest of a few blocks, place on the disk) of a file, or None."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not can_compress(descriptor):
+            return None  # its blocks cannot be shared with ordinary files
+        header = FIEMAP_HEADER.size
+        first = bytearray(header + FIEMAP_EXTENT.size)
+        FIEMAP_HEADER.pack_into(first, 0, 0, 2**64 - 1, 0, 0, 1, 0)
+        fcntl.ioctl(descriptor, FS_IOC_FIEMAP, first)
+        digest = hashlib.blake2b()
+        for offset in (0, size // 3, size * 2 // 3, max(0, size - BLOCK)):
+            digest.update(os.pread(descriptor, BLOCK, offset // BLOCK * BLOCK))
+        return digest.digest(), FIEMAP_EXTENT.unpack_from(first, header)[1]
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+
+
+def equal_files(root, progress):
+    """Yields (paths, bytes): files that look equal and do not share their blocks yet."""
+    sizes = collections.defaultdict(list)
+    for count, (path, size) in enumerate(files(root), 1):
+        progress.show(f"looking for equal files, {count:,} files")
+        sizes[size].append(path)
+    candidates = [(size, paths) for size, paths in sizes.items() if len(paths) > 1]
+    total, count = sum(len(paths) for _, paths in candidates), 0
+    for size, paths in candidates:
+        groups = collections.defaultdict(dict)
+        for path in paths:
+            count += 1
+            progress.show(f"comparing files of equal size, {count * 100 // total}% of {total:,}")
+            if found := sample(path, size):
+                groups[found[0]].setdefault(found[1], path)
+        for places in groups.values():
+            first, *others = places.values()
+            for start in range(0, len(others), MAX_FILES):
+                part = others[start:start + MAX_FILES]
+                yield [first, *part], size * len(part)
+
+
+def sharing_steps(root, progress):
+    """Yields (group lengths, paths, bytes): groups of equal files, many at once."""
+    lengths, batch, total = [], [], 0
+    for paths, size in equal_files(root, progress):
+        lengths.append(len(paths))
+        batch += paths
+        total += size
+        if total >= PIECE or len(batch) >= MAX_FILES:
+            yield lengths, batch, total
+            lengths, batch, total = [], [], 0
+    if batch:
+        yield lengths, batch, total
+
+
+def share(paths, *lengths):
+    """Shares blocks within each group of equal files; whether every file could be tried."""
+    complete, start = True, 0
+    for length in lengths:
+        complete = share_group(paths[start:start + length]) and complete
+        start += length
+    return complete
+
+
+def share_group(paths):
+    """Makes files share the blocks of the first one as far as they are equal."""
+    complete = True
+    try:
+        source = os.open(paths[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        size = os.fstat(source).st_size
+        for path in paths[1:]:
+            try:
+                target = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                complete = False
+                continue
+            try:
+                if os.fstat(target).st_size == size:
+                    complete = share_blocks(source, target, size) and complete
+            except OSError:
+                complete = False
+            finally:
+                os.close(target)
+    finally:
+        os.close(source)
+    return complete
+
+
+def share_blocks(source, target, size):
+    """Shares until the files differ; False when the kernel refuses these files."""
+    offset = 0
+    while offset < size:
+        request = bytearray(DEDUPE_HEADER.size + DEDUPE_TARGET.size)
+        DEDUPE_HEADER.pack_into(request, 0, offset, min(DEDUPE_LENGTH, size - offset), 1, 0, 0)
+        DEDUPE_TARGET.pack_into(request, DEDUPE_HEADER.size, target, offset, 0, 0, 0)
+        fcntl.ioctl(source, FIDEDUPERANGE, request)
+        _, _, shared, status, _ = DEDUPE_TARGET.unpack_from(request, DEDUPE_HEADER.size)
+        if status < 0:
+            return False
+        if status or not shared:
+            return True  # the contents differ here: nothing was shared
+        offset += shared
+    return True
+
+
 class Progress:
     """One line on a terminal, written over as the work goes on; nothing elsewhere."""
 
@@ -186,7 +309,7 @@ def files(root):
             yield entry.path, status.st_size
 
 
-def steps(root, progress):
+def compression_steps(root, progress):
     """Yields (options, paths, bytes): the calls of btrfs that do the work."""
     batch, total = [], 0
     for count, (path, size) in enumerate(files(root), 1):
@@ -220,25 +343,27 @@ def stored(command, paths):
     return None
 
 
-def recompress(root, progress, rest=REST):
-    """Writes the uncompressed parts under root again; returns the bytes freed."""
-    defragment = [shutil.which("btrfs"), "filesystem", "defragment", "-f", "-czstd"]
+def compress(paths, *options):
+    """Writes files again, compressed; whether all of them succeeded."""
+    return subprocess.run(
+        [shutil.which("btrfs"), "filesystem", "defragment", "-f", "-czstd", *options, "--", *paths],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
+def work_off(verb, work, act, progress, rest=REST):
+    """Calls act(paths, *options) for each (options, paths, bytes), resting between; returns the bytes freed."""
     compsize = [shutil.which("compsize")]
     freed = failed = done_bytes = 0
-    # All of them first, so that the end is known.
-    work = list(steps(root, progress))
     total = sum(size for *_, size in work)
     started = time.monotonic()
     for options, paths, size in work:
         left = f"{time_left(done_bytes, total, time.monotonic() - started)}, " if done_bytes else ""
-        progress.show(f"compressing, {done_bytes * 100 // total}% of {total / 1e9:.1f} GB, "
+        progress.show(f"{verb}, {done_bytes * 100 // total}% of {total / 1e9:.1f} GB, "
                       f"{left}{max(freed, 0) / 1e9:.1f} GB freed", now=True)
         before = stored(compsize, paths)
         began = time.monotonic()
-        done = subprocess.run([*defragment, *options, "--", *paths],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        failed += not act(paths, *options)
         took = time.monotonic() - began
-        failed += done.returncode != 0
         after = stored(compsize, paths)
         if before is not None and after is not None:
             freed += before - after
@@ -256,10 +381,16 @@ def main(root):
         return
     os.nice(19)
     os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    progress = Progress()
+    # Compression first: writing a file again would end its sharing. Each list
+    # is complete before its work begins, so that the end is known.
     print("cros: compressing what btrfs left uncompressed (slowly; Ctrl-C is safe)",
           file=sys.stderr, flush=True)
-    freed = recompress(root, Progress())
+    freed = work_off("compressing", list(compression_steps(root, progress)), compress, progress)
     print(f"cros: compression freed {max(freed, 0) / 1e9:.1f} GB", file=sys.stderr, flush=True)
+    print("cros: sharing equal files (slowly; Ctrl-C is safe)", file=sys.stderr, flush=True)
+    freed = work_off("sharing", list(sharing_steps(root, progress)), share, progress)
+    print(f"cros: sharing freed {max(freed, 0) / 1e9:.1f} GB", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

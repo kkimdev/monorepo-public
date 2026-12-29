@@ -40,7 +40,7 @@ readonly COMMANDS=(
   "audit||Report cooldown shortfalls, downgrades, and pending Debian security fixes."
   "bump|[input...]|Maintainer: pull main, update inputs (cooldown), apply, commit."
   "publish||Maintainer: push bump commits to main, releasing them to all."
-  "clean||Delete generations over 14 days old, collect garbage, optimise, compress."
+  "clean||Delete generations over 14 days old, collect garbage, compress, deduplicate."
   "reset|[--hard]|Start stopped desktop services; --hard restarts them."
   "browse|[path]|Open a folder in the ChromeOS browser (default: current folder)."
 )
@@ -728,7 +728,7 @@ cmd_clean() {
   nix-collect-garbage --delete-older-than "${KEEP_GENERATIONS_DAYS}d"
   nix store optimise
   # Root reads and rewrites every file; sudo does not search this PATH.
-  sudo "$(command -v cros-recompress)" /
+  sudo "$(command -v cros-reclaim)" /
 }
 
 cmd_reset() {

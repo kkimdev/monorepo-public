@@ -15,16 +15,16 @@
 
 let
   # `cros clean`'s last step.
-  recompress = writeShellApplication {
-    name = "cros-recompress";
+  reclaim = writeShellApplication {
+    name = "cros-reclaim";
     runtimeInputs = [ btrfs-progs compsize coreutils ];
-    text = ''exec ${python3}/bin/python3 -I ${./recompress.py} "$@"'';
+    text = ''exec ${python3}/bin/python3 -I ${./reclaim.py} "$@"'';
   };
   cli = writeShellApplication {
     name = "cros";
     # System tools (nix, sudo, apt-get, dpkg, systemctl, gh) come
     # from the host PATH on purpose: they must match the running system.
-    runtimeInputs = [ coreutils curl diffutils findutils git gnugrep gnused jq recompress ];
+    runtimeInputs = [ coreutils curl diffutils findutils git gnugrep gnused jq reclaim ];
     text = builtins.readFile ./cros.bash;
   };
 in

@@ -179,7 +179,7 @@ has read the whole script before any command can read the piped stdin.
 | `cros audit` | Report what drifted or got worse without a build: third-party inputs the lock took before the 7-day cooldown, package downgrades between the previous and active generation, and Debian security updates `sync` has not installed yet. Exits 1 when it finds any. Uses only local data. |
 | `cros bump [--no-cooldown] [input…]` | Maintainer: first repairs leftovers of an interrupted earlier bump (orphan candidate/restore temporaries, an empty or invalid `flake.lock` restored from `HEAD`), then requires a clean `main` and a Git identity; `git pull --ff-only` (so the commit can be published), update the inputs with a 7-day cooldown (below) into a candidate lock that is validated and renamed over `flake.lock`, `apply`, print input and package-version changes and workaround status, commit only `flake.lock`. When inputs are already current but the pull brought commits, it applies them. Does not push. |
 | `cros publish` | Maintainer: requires a clean `main` that is ahead of and descends from `origin/main`; push. |
-| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. Last, compress again what btrfs stored uncompressed (below). |
+| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. Last, compress what btrfs stored uncompressed and let equal files share their blocks (below). |
 | `cros reset [--hard]` | Start inactive desktop services; `--hard` restarts them (closes GUI apps). |
 | `cros browse [dir]` | Resolve `dir` (default: current folder) to an absolute path and send it as a `file://` URL to the host through `garcon --client --url`. The ChromeOS browser lists the folder. The Files app cannot be opened at a folder this way: the host rejects `chrome://` and `chrome-extension://` URLs, and `--selectfile` only opens a picker. Paths under `/mnt/shared/MyFiles` are sent as `/mnt/chromeos/MyFiles/...`, the host's name for My files: a marker file written under the guest path appeared in the host's Downloads picker. The host cannot map other `/mnt/shared` folders (the guest's `/mnt/shared/LinuxFiles` is not the home folder), so they are refused with the host's error. |
 
@@ -187,7 +187,7 @@ One table in `cros.bash` lists the commands; `cros --help`, dispatch, and the
 zsh completion (`cros/_cros`, via `cros __commands`) all read it. `--help`
 after any command prints help without running the command.
 
-Compression in `clean` (`cros/recompress.py`): btrfs compresses new writes
+Compression in `clean` (`cros/reclaim.py`): btrfs compresses new writes
 only, gives up on a file whose data once did not shrink, and cannot shrink a
 write of a single 4 KiB block. Files from before compression was on, and files
 that grow by small writes (Orca's SQLite database, Codex and Claude logs), so
@@ -212,6 +212,23 @@ large pieces; contents do not change and programs may keep the files open.
   interrupting it loses nothing that was done.
 - It is not on a timer: `clean` also deletes old generations, which are the way
   back from a bad update.
+
+Then equal files share their blocks. The store's own deduplication does not
+reach the rest of the disk, where worktrees, build caches, and experiments hold
+the same files many times: an estimate on one machine was 89 GB before
+compression, in 160,000 extra copies.
+
+- Hard links, which the store uses, would tie files together for later writes.
+  btrfs reflinks do not: a write to one file gets its own blocks. The kernel's
+  `FIDEDUPERANGE` compares the contents itself before sharing, with both files
+  locked, so a wrong guess or a file in use costs time but no data. Times,
+  modes, and inode numbers stay.
+- Files of equal size (64 KiB and more) whose first block is not in the same
+  place are guessed equal from four sampled blocks. Only whole files are looked
+  for; `duperemove` and `bees` also find equal parts, but need a database of
+  block hashes and, for `bees`, a daemon.
+- It comes after compression, which would end the sharing, and rests the same
+  way. New copies are not shared until the next run.
 
 Update cooldown: `bump` moves each third-party GitHub input only to its
 newest commit at least 7 days old, found through the GitHub commits API
