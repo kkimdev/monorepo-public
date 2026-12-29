@@ -7,6 +7,7 @@ Run with: python3 -m unittest discover -s chromeos-dev-setup/tests -v
 """
 
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
@@ -84,6 +85,25 @@ class Choice(unittest.TestCase):
         found = [size for _, size in recompress.files(self.root)]
         self.assertEqual(found, [100 * KIB])
 
+    def test_progress_is_one_line_on_a_terminal_and_nothing_elsewhere(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        for stream, lines in ((Terminal(), 1), (io.StringIO(), 0)):
+            progress = recompress.Progress(stream)
+            progress.show("x" * 500, now=True)
+            progress.show("too soon after the last")
+            self.assertEqual(stream.getvalue().count("cros: "), lines)
+            self.assertNotIn("\n", stream.getvalue())
+            self.assertNotIn("too soon", stream.getvalue())
+            self.assertLess(len(stream.getvalue()), 500)
+
+    def test_time_left(self):
+        for elapsed, expected in ((1, "under a minute left"), (600, "about 30 min left"),
+                                  (3600, "about 3.0 h left")):
+            self.assertEqual(recompress.time_left(1, 4, elapsed), expected)
+
     def test_main_skips_missing_folders_and_other_file_systems(self):
         with mock.patch.object(recompress, "is_btrfs", return_value=False), \
                 mock.patch.object(recompress, "recompress") as work, \
@@ -112,7 +132,7 @@ class RealFile(unittest.TestCase):
         self.assertEqual(list(recompress.pieces(never)), [])
         with mock.patch.object(recompress, "stored", return_value=None), \
                 mock.patch.object(os, "geteuid", return_value=0):
-            recompress.recompress(Path(folder.name), rest=0)
+            recompress.recompress(Path(folder.name), recompress.Progress(io.StringIO()), rest=0)
         subprocess.run(["sync", "-f", path], check=True)
         self.assertEqual(path.read_bytes(), data)
         self.assertEqual(list(recompress.pieces(path)), [])

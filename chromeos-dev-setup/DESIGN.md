@@ -206,7 +206,8 @@ large pieces; contents do not change and programs may keep the files open.
 - It must not be felt. The process runs at idle priority, but the kernel
   compresses and writes in its own threads, which that does not reach, so each
   piece is flushed and followed by a rest three times as long. The first run
-  can take an hour; interrupting it loses nothing.
+  can take an hour, so a terminal shows how far it is and the time left;
+  interrupting it loses nothing.
 - It is not on a timer: `clean` also deletes old generations, which are the way
   back from a bad update.
 

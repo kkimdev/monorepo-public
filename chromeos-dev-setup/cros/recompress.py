@@ -126,6 +126,41 @@ def pieces(path):
         os.close(descriptor)
 
 
+class Progress:
+    """One line on a terminal, written over as the work goes on; nothing elsewhere."""
+
+    def __init__(self, stream=sys.stderr):
+        self.stream, self.shown = stream, 0.0
+        self.on = stream.isatty()
+
+    def show(self, text, now=False):
+        if self.on and (now or time.monotonic() - self.shown >= 0.5):
+            self.shown = time.monotonic()
+            columns = shutil.get_terminal_size().columns
+            self.stream.write("\r\x1b[K" + f"cros: {text}"[:columns - 1])
+            self.stream.flush()
+
+    def clear(self):
+        if self.on:
+            self.stream.write("\r\x1b[K")
+            self.stream.flush()
+
+
+def time_left(done, total, elapsed):
+    minutes = elapsed / done * (total - done) / 60
+    if minutes < 1:
+        return "under a minute left"
+    if minutes < 90:
+        return f"about {minutes:.0f} min left"
+    return f"about {minutes / 60:.1f} h left"
+
+
+def short(path):
+    """The path as the user writes it, with ~ for the home folder."""
+    home = Path.home()
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
+
+
 def files(root):
     """Yields the regular files under root on its file system, each once."""
     device, seen = root.stat().st_dev, set()
@@ -147,10 +182,11 @@ def files(root):
             yield path, status.st_size
 
 
-def steps(root):
+def steps(root, progress):
     """Yields (options, paths, bytes): the calls of btrfs that do the work."""
     batch, total = [], 0
-    for path, size in files(root):
+    for count, (path, size) in enumerate(files(root), 1):
+        progress.show(f"{short(root)}: checking, {count:,} files")
         if size > PIECE:
             for start, length in pieces(path):
                 yield ["-s", str(start), "-l", str(length)], [path], length
@@ -180,14 +216,21 @@ def stored(command, paths):
     return None
 
 
-def recompress(root, rest=REST):
+def recompress(root, progress, rest=REST):
     """Writes the uncompressed parts under root again; returns the bytes freed."""
     sudo = [] if os.geteuid() == 0 else ["sudo"]
     # Root, because read-only files (the store, git objects) refuse their owner.
     defragment = [*sudo, shutil.which("btrfs"), "filesystem", "defragment", "-f", "-czstd"]
     compsize = [*sudo, shutil.which("compsize")]
-    freed = failed = 0
-    for options, paths, _ in steps(root):
+    freed = failed = done_bytes = 0
+    # All of them first, so that the end is known.
+    work = list(steps(root, progress))
+    total = sum(size for *_, size in work)
+    started = time.monotonic()
+    for options, paths, size in work:
+        left = f"{time_left(done_bytes, total, time.monotonic() - started)}, " if done_bytes else ""
+        progress.show(f"{short(root)}: {done_bytes * 100 // total}% of {total / 1e9:.1f} GB, "
+                      f"{left}{max(freed, 0) / 1e9:.1f} GB freed", now=True)
         before = stored(compsize, paths)
         began = time.monotonic()
         done = subprocess.run([*defragment, *options, "--", *paths],
@@ -197,9 +240,11 @@ def recompress(root, rest=REST):
         after = stored(compsize, paths)
         if before is not None and after is not None:
             freed += before - after
+        done_bytes += size
         time.sleep(took * rest)
+    progress.clear()
     if failed:
-        print(f"cros: {root}: {failed} step(s) incomplete (files that went away meanwhile are normal)",
+        print(f"cros: {short(root)}: {failed} step(s) incomplete (files that went away meanwhile are normal)",
               file=sys.stderr)
     return freed
 
@@ -207,16 +252,18 @@ def recompress(root, rest=REST):
 def main(arguments):
     os.nice(19)
     os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+    progress = Progress()
     for argument in arguments:
         root = Path(argument)
         if not root.is_dir() or not is_btrfs(root):
             continue
-        print(f"cros: compressing {root} (slowly; Ctrl-C is safe)", file=sys.stderr, flush=True)
-        print(f"cros: {root}: {recompress(root) / 1e9:.1f} GB freed", file=sys.stderr, flush=True)
+        print(f"cros: compressing {short(root)} (slowly; Ctrl-C is safe)", file=sys.stderr, flush=True)
+        print(f"cros: {short(root)}: {max(recompress(root, progress), 0) / 1e9:.1f} GB freed", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
     except KeyboardInterrupt:
+        print(file=sys.stderr)
         sys.exit(130)
