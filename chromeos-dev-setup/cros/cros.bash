@@ -10,6 +10,10 @@ readonly REMINDER_DAYS=14
 readonly COOLDOWN_DAYS=7
 # `cros clean` keeps generations this recent so a bad update can be rolled back.
 readonly KEEP_GENERATIONS_DAYS=14
+# What `cros clean` compresses again: the store, and the chat logs and databases
+# that grow by writes too small for btrfs to compress. Absent ones are skipped.
+# Every file of an optimised store is linked once in .links.
+readonly RECOMPRESS_PATHS=("$HOME/.config/orca" "$HOME/.codex" "$HOME/.claude" /nix/store/.links)
 # GTK lives in the x86_64 multiarch directory; i386 GTK may exist beside it.
 readonly MULTIARCH_LIB=/usr/lib/x86_64-linux-gnu
 # Home Manager's non-NixOS GPU setup links /run/opengl-driver through this file.
@@ -40,7 +44,7 @@ readonly COMMANDS=(
   "audit||Report cooldown shortfalls, downgrades, and pending Debian security fixes."
   "bump|[input...]|Maintainer: pull main, update inputs (cooldown), apply, commit."
   "publish||Maintainer: push bump commits to main, releasing them to all."
-  "clean||Delete generations over 14 days old, collect garbage, optimise."
+  "clean||Delete generations over 14 days old, collect garbage, optimise, compress."
   "reset|[--hard]|Start stopped desktop services; --hard restarts them."
   "browse|[path]|Open a folder in the ChromeOS browser (default: current folder)."
 )
@@ -727,6 +731,7 @@ cmd_clean() {
   (($# == 0)) || die "clean takes no arguments"
   nix-collect-garbage --delete-older-than "${KEEP_GENERATIONS_DAYS}d"
   nix store optimise
+  cros-recompress "${RECOMPRESS_PATHS[@]}"
 }
 
 cmd_reset() {

@@ -75,7 +75,7 @@ cros check         # Build without installing; say whether this machine runs it
 cros audit         # Report inputs pinned too recently, downgrades, Debian security updates
 cros reset         # Start inactive desktop services
 cros reset --hard  # Restart desktop services (running GUI apps close)
-cros clean         # Delete generations older than 14 days, collect Nix garbage
+cros clean         # Delete generations older than 14 days, collect Nix garbage, compress grown files
 cros browse [dir]  # Open a folder in the ChromeOS browser (default: current folder)
 ```
 

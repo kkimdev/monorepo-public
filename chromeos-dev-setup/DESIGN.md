@@ -135,8 +135,7 @@ tree and the recipe that builds it).
   instead of a UUID because every Crostini VM creates its own image. btrfs
   compression is filesystem-wide but applies to new writes only: existing
   files keep their extents until rewritten, which is why the space is
-  reclaimed gradually (`btrfs filesystem defrag -r -czstd /nix/store`
-  compresses the store when wanted). `/tmp` is the same filesystem but its
+  reclaimed gradually (`cros clean` compresses what stayed uncompressed). `/tmp` is the same filesystem but its
   subvolume is `chattr +C` (below), so build scratch stays uncompressed.
 - `postinst configure`: creates the btrfs subvolume `/var/lib/tmp` with a
   MemTotal/2 quota and no-CoW, enables the Nix daemon and root mount settings,
@@ -180,13 +179,36 @@ has read the whole script before any command can read the piped stdin.
 | `cros audit` | Report what drifted or got worse without a build: third-party inputs the lock took before the 7-day cooldown, package downgrades between the previous and active generation, and Debian security updates `sync` has not installed yet. Exits 1 when it finds any. Uses only local data. |
 | `cros bump [--no-cooldown] [input…]` | Maintainer: first repairs leftovers of an interrupted earlier bump (orphan candidate/restore temporaries, an empty or invalid `flake.lock` restored from `HEAD`), then requires a clean `main` and a Git identity; `git pull --ff-only` (so the commit can be published), update the inputs with a 7-day cooldown (below) into a candidate lock that is validated and renamed over `flake.lock`, `apply`, print input and package-version changes and workaround status, commit only `flake.lock`. When inputs are already current but the pull brought commits, it applies them. Does not push. |
 | `cros publish` | Maintainer: requires a clean `main` that is ahead of and descends from `origin/main`; push. |
-| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. |
+| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. Last, compress again what btrfs stored uncompressed (below). |
 | `cros reset [--hard]` | Start inactive desktop services; `--hard` restarts them (closes GUI apps). |
 | `cros browse [dir]` | Resolve `dir` (default: current folder) to an absolute path and send it as a `file://` URL to the host through `garcon --client --url`. The ChromeOS browser lists the folder. The Files app cannot be opened at a folder this way: the host rejects `chrome://` and `chrome-extension://` URLs, and `--selectfile` only opens a picker. Paths under `/mnt/shared/MyFiles` are sent as `/mnt/chromeos/MyFiles/...`, the host's name for My files: a marker file written under the guest path appeared in the host's Downloads picker. The host cannot map other `/mnt/shared` folders (the guest's `/mnt/shared/LinuxFiles` is not the home folder), so they are refused with the host's error. |
 
 One table in `cros.bash` lists the commands; `cros --help`, dispatch, and the
 zsh completion (`cros/_cros`, via `cros __commands`) all read it. `--help`
 after any command prints help without running the command.
+
+Compression in `clean` (`cros/recompress.py`): btrfs compresses new writes
+only, gives up on a file whose data once did not shrink, and cannot shrink a
+write of a single 4 KiB block. Files from before compression was on, and files
+that grow by small writes (Orca's SQLite database, Codex and Claude logs), so
+stay uncompressed: on one machine the database held 7 GB in 12 GB, and 2.3 GB
+after this step. `btrfs filesystem defragment -czstd` writes the data again in
+large pieces; contents do not change and programs may keep the files open.
+
+- Targets are the store and those three applications' folders
+  (`RECOMPRESS_PATHS`), not the home folder. Missing ones, and file systems
+  other than btrfs, are skipped.
+- Only parts worth it are written: each 128 MiB piece needs uncompressed
+  extents (FIEMAP) for at least 10% of it, and samples of them must shrink by a
+  quarter. Media, archives, and `chattr +C` files are left alone, and a second
+  run finds little. Parts shared with other files (reflinks) stay, because
+  writing them again would end the sharing.
+- It must not be felt. The process runs at idle priority, but the kernel
+  compresses and writes in its own threads, which that does not reach, so each
+  piece is flushed and followed by a rest three times as long. The first run
+  can take an hour; interrupting it loses nothing.
+- It is not on a timer: `clean` also deletes old generations, which are the way
+  back from a bad update.
 
 Update cooldown: `bump` moves each third-party GitHub input only to its
 newest commit at least 7 days old, found through the GitHub commits API

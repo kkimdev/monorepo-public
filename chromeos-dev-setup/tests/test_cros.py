@@ -198,7 +198,7 @@ if name == "curl":
                        "commit": {"committer": {"date": date}}}]))
     sys.exit(0)
 
-if name == "nix-collect-garbage":
+if name in {"nix-collect-garbage", "cros-recompress"}:
     sys.exit(0)
 
 if name == "determinate-nixd":
@@ -299,7 +299,7 @@ class CrosTestCase(unittest.TestCase):
         driver.chmod(0o755)
         for name in (
             "sudo", "apt-get", "dpkg-deb", "dpkg-query", "systemctl", "curl",
-            "determinate-nixd", "gh", "nix", "nix-collect-garbage",
+            "determinate-nixd", "gh", "nix", "nix-collect-garbage", "cros-recompress",
             "find", "rm", "git", "garcon",
         ):
             (self.bin / name).symlink_to(driver)
@@ -1479,12 +1479,14 @@ class CheckAndClean(CrosTestCase):
         self.assertIn("does not run this build (GPU drivers); run 'cros apply'", result.stderr)
         self.assertEqual(self.matching(lambda a: a[0] == "sudo"), [])
 
-    def test_clean_keeps_recent_generations_and_optimises(self):
+    def test_clean_keeps_recent_generations_optimises_and_compresses(self):
         result = self.run_cros("clean")
         self.assertEqual(result.returncode, 0, self.output(result))
         self.assertEqual(self.argvs(), [
             ["nix-collect-garbage", "--delete-older-than", "14d"],
             ["nix", "store", "optimise"],
+            ["cros-recompress", *(str(self.home / name) for name in (".config/orca", ".codex", ".claude")),
+             "/nix/store/.links"],
         ])
 
 
