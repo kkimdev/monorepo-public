@@ -10,10 +10,6 @@ readonly REMINDER_DAYS=14
 readonly COOLDOWN_DAYS=7
 # `cros clean` keeps generations this recent so a bad update can be rolled back.
 readonly KEEP_GENERATIONS_DAYS=14
-# What `cros clean` compresses again: the store, and the chat logs and databases
-# that grow by writes too small for btrfs to compress. Absent ones are skipped.
-# Every file of an optimised store is linked once in .links.
-readonly RECOMPRESS_PATHS=("$HOME/.config/orca" "$HOME/.codex" "$HOME/.claude" /nix/store/.links)
 # GTK lives in the x86_64 multiarch directory; i386 GTK may exist beside it.
 readonly MULTIARCH_LIB=/usr/lib/x86_64-linux-gnu
 # Home Manager's non-NixOS GPU setup links /run/opengl-driver through this file.
@@ -731,7 +727,8 @@ cmd_clean() {
   (($# == 0)) || die "clean takes no arguments"
   nix-collect-garbage --delete-older-than "${KEEP_GENERATIONS_DAYS}d"
   nix store optimise
-  cros-recompress "${RECOMPRESS_PATHS[@]}"
+  # Root reads and rewrites every file; sudo does not search this PATH.
+  sudo "$(command -v cros-recompress)" /
 }
 
 cmd_reset() {

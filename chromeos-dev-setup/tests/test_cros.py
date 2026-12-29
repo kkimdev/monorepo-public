@@ -1485,8 +1485,8 @@ class CheckAndClean(CrosTestCase):
         self.assertEqual(self.argvs(), [
             ["nix-collect-garbage", "--delete-older-than", "14d"],
             ["nix", "store", "optimise"],
-            ["cros-recompress", *(str(self.home / name) for name in (".config/orca", ".codex", ".claude")),
-             "/nix/store/.links"],
+            ["sudo", str(self.bin / "cros-recompress"), "/"],
+            ["cros-recompress", "/"],
         ])
 
 

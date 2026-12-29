@@ -8,6 +8,7 @@ Run with: python3 -m unittest discover -s chromeos-dev-setup/tests -v
 
 import importlib.util
 import io
+import itertools
 import os
 from pathlib import Path
 import shutil
@@ -104,11 +105,26 @@ class Choice(unittest.TestCase):
                                   (3600, "about 3.0 h left")):
             self.assertEqual(recompress.time_left(1, 4, elapsed), expected)
 
-    def test_main_skips_missing_folders_and_other_file_systems(self):
+    def test_files_survives_folders_that_go_away_and_stays_on_its_device(self):
+        (self.root / "file").write_bytes(text(100 * KIB))
+        (self.root / "gone").mkdir()
+        real = os.scandir
+
+        def scandir(path):
+            if str(path).endswith("gone"):
+                raise FileNotFoundError(path)
+            return real(path)
+
+        with mock.patch.object(os, "scandir", scandir):
+            self.assertEqual([size for _, size in recompress.files(self.root)], [100 * KIB])
+        self.assertFalse(any(path.startswith(("/proc/", "/dev/", "/sys/"))
+                             for path, _ in itertools.islice(recompress.files(Path("/")), 2000)))
+
+    def test_main_leaves_other_file_systems(self):
         with mock.patch.object(recompress, "is_btrfs", return_value=False), \
                 mock.patch.object(recompress, "recompress") as work, \
                 mock.patch.object(os, "nice"), mock.patch.object(os, "sched_setscheduler"):
-            recompress.main([str(self.root), str(self.root / "missing")])
+            recompress.main(self.root)
         work.assert_not_called()
 
 
@@ -130,8 +146,7 @@ class RealFile(unittest.TestCase):
         never.write_bytes(data)
         os.sync()
         self.assertEqual(list(recompress.pieces(never)), [])
-        with mock.patch.object(recompress, "stored", return_value=None), \
-                mock.patch.object(os, "geteuid", return_value=0):
+        with mock.patch.object(recompress, "stored", return_value=None):
             recompress.recompress(Path(folder.name), recompress.Progress(io.StringIO()), rest=0)
         subprocess.run(["sync", "-f", path], check=True)
         self.assertEqual(path.read_bytes(), data)

@@ -195,9 +195,10 @@ stay uncompressed: on one machine the database held 7 GB in 12 GB, and 2.3 GB
 after this step. `btrfs filesystem defragment -czstd` writes the data again in
 large pieces; contents do not change and programs may keep the files open.
 
-- Targets are the store and those three applications' folders
-  (`RECOMPRESS_PATHS`), not the home folder. Missing ones, and file systems
-  other than btrfs, are skipped.
+- Everything on the root file system is a target; there is no list of folders to
+  keep up to date. The first list (the store and three applications) missed a
+  12 GB gateway database and 25 GB of build caches. Other file systems and
+  subvolumes, such as `/tmp`, are not entered.
 - Only parts worth it are written: each 128 MiB piece needs uncompressed
   extents (FIEMAP) for at least 10% of it, and samples of them must shrink by a
   quarter. Media, archives, and `chattr +C` files are left alone, and a second
@@ -205,9 +206,10 @@ large pieces; contents do not change and programs may keep the files open.
   writing them again would end the sharing.
 - It must not be felt. The process runs at idle priority, but the kernel
   compresses and writes in its own threads, which that does not reach, so each
-  piece is flushed and followed by a rest three times as long. The first run
-  can take an hour, so a terminal shows how far it is and the time left;
-  interrupting it loses nothing.
+  piece is flushed and followed by a rest three times as long. Checking a
+  busy machine with 420,000 files over 64 KiB took 18 minutes, and the first
+  run can take hours, so a terminal shows how far it is and the time left;
+  interrupting it loses nothing that was done.
 - It is not on a timer: `clean` also deletes old generations, which are the way
   back from a bad update.
 

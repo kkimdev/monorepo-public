@@ -6,7 +6,7 @@ compression was on, and files that grow by small writes (chat logs, SQLite
 databases), stay large. Writing them again in one go compresses them; the
 contents do not change, and programs may keep using the files meanwhile.
 
-Usage: recompress.py PATH...
+Usage (as root): recompress.py FOLDER    everything below it on its file system
 """
 
 import fcntl
@@ -155,38 +155,42 @@ def time_left(done, total, elapsed):
     return f"about {minutes / 60:.1f} h left"
 
 
-def short(path):
-    """The path as the user writes it, with ~ for the home folder."""
-    home = Path.home()
-    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
-
-
 def files(root):
     """Yields the regular files under root on its file system, each once."""
-    device, seen = root.stat().st_dev, set()
-    for folder, folders, names in os.walk(root):
-        folders[:] = [name for name in folders
-                      if os.lstat(os.path.join(folder, name)).st_dev == device]
-        for name in names:
-            path = os.path.join(folder, name)
+    device, seen, folders = root.stat().st_dev, set(), [root]
+    while folders:
+        try:
+            entries = list(os.scandir(folders.pop()))
+        except OSError:
+            continue  # gone meanwhile
+        for entry in entries:
             try:
-                status = os.lstat(path)
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    # Other file systems and subvolumes (/proc, /tmp) are other devices.
+                    if entry.stat(follow_symlinks=False).st_dev == device:
+                        folders.append(entry.path)
+                    continue
+                if not entry.is_file():
+                    continue
+                status = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if not os.path.isfile(path) or os.path.islink(path) or status.st_size < MIN_RAW:
+            if status.st_size < MIN_RAW:
                 continue
             if status.st_nlink > 1:
                 if status.st_ino in seen:
                     continue
                 seen.add(status.st_ino)
-            yield path, status.st_size
+            yield entry.path, status.st_size
 
 
 def steps(root, progress):
     """Yields (options, paths, bytes): the calls of btrfs that do the work."""
     batch, total = [], 0
     for count, (path, size) in enumerate(files(root), 1):
-        progress.show(f"{short(root)}: checking, {count:,} files")
+        progress.show(f"checking, {count:,} files")
         if size > PIECE:
             for start, length in pieces(path):
                 yield ["-s", str(start), "-l", str(length)], [path], length
@@ -218,10 +222,8 @@ def stored(command, paths):
 
 def recompress(root, progress, rest=REST):
     """Writes the uncompressed parts under root again; returns the bytes freed."""
-    sudo = [] if os.geteuid() == 0 else ["sudo"]
-    # Root, because read-only files (the store, git objects) refuse their owner.
-    defragment = [*sudo, shutil.which("btrfs"), "filesystem", "defragment", "-f", "-czstd"]
-    compsize = [*sudo, shutil.which("compsize")]
+    defragment = [shutil.which("btrfs"), "filesystem", "defragment", "-f", "-czstd"]
+    compsize = [shutil.which("compsize")]
     freed = failed = done_bytes = 0
     # All of them first, so that the end is known.
     work = list(steps(root, progress))
@@ -229,7 +231,7 @@ def recompress(root, progress, rest=REST):
     started = time.monotonic()
     for options, paths, size in work:
         left = f"{time_left(done_bytes, total, time.monotonic() - started)}, " if done_bytes else ""
-        progress.show(f"{short(root)}: {done_bytes * 100 // total}% of {total / 1e9:.1f} GB, "
+        progress.show(f"compressing, {done_bytes * 100 // total}% of {total / 1e9:.1f} GB, "
                       f"{left}{max(freed, 0) / 1e9:.1f} GB freed", now=True)
         before = stored(compsize, paths)
         began = time.monotonic()
@@ -244,26 +246,25 @@ def recompress(root, progress, rest=REST):
         time.sleep(took * rest)
     progress.clear()
     if failed:
-        print(f"cros: {short(root)}: {failed} step(s) incomplete (files that went away meanwhile are normal)",
+        print(f"cros: {failed} step(s) incomplete (files that went away meanwhile are normal)",
               file=sys.stderr)
     return freed
 
 
-def main(arguments):
+def main(root):
+    if not is_btrfs(root):
+        return
     os.nice(19)
     os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
-    progress = Progress()
-    for argument in arguments:
-        root = Path(argument)
-        if not root.is_dir() or not is_btrfs(root):
-            continue
-        print(f"cros: compressing {short(root)} (slowly; Ctrl-C is safe)", file=sys.stderr, flush=True)
-        print(f"cros: {short(root)}: {max(recompress(root, progress), 0) / 1e9:.1f} GB freed", file=sys.stderr, flush=True)
+    print("cros: compressing what btrfs left uncompressed (slowly; Ctrl-C is safe)",
+          file=sys.stderr, flush=True)
+    freed = recompress(root, Progress())
+    print(f"cros: compression freed {max(freed, 0) / 1e9:.1f} GB", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1:])
+        main(Path(sys.argv[1]))
     except KeyboardInterrupt:
         print(file=sys.stderr)
         sys.exit(130)
