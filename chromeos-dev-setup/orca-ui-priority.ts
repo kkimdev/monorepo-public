@@ -63,20 +63,22 @@ export const io = {
     return { ok: r.exitCode === 0, stdout: r.stdout.toString().trim(), stderr: r.stderr.toString().trim() };
   },
   /**
-   * "active" | "failed" | "absent" for a unit name, from the manager's own
-   * record (GetUnitState is "loaded" both for a live unit and for a failed
-   * residue; ActiveState distinguishes them).
+   * A scope's state from systemd's own record: "failed" (a residue to reset),
+   * "absent" (free to create) or "active" (live, or between states: wait).
    */
   scopeState(scope: string): "active" | "failed" | "absent" {
-    const r = io.busctl([
+    const unit = io.busctl([
       "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-      "org.freedesktop.systemd1.Manager", "GetUnitProperty", "ss", scope, "ActiveState",
+      "org.freedesktop.systemd1.Manager", "GetUnit", "s", scope,
     ]);
-    if (!r.ok) return "absent";
-    const m = r.stdout.match(/"([^"]*)"/);
-    if (!m) return "absent";
-    if (m[1] === "failed") return "failed";
-    return m[1] === "active" ? "active" : "absent";
+    const path = unit.stdout.match(/^o "([^"]+)"$/)?.[1];
+    if (!path) return "absent"; // not loaded
+    const state = io.busctl([
+      "get-property", "org.freedesktop.systemd1", path,
+      "org.freedesktop.systemd1.Unit", "ActiveState",
+    ]).stdout.match(/^s "([^"]+)"$/)?.[1];
+    if (state === "failed") return "failed";
+    return state === undefined || state === "inactive" ? "absent" : "active";
   },
   /** Clear a failed unit so its name can be re-created. */
   resetFailed(scope: string): boolean {

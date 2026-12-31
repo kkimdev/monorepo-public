@@ -197,6 +197,41 @@ test("an active scope whose cgroup is not ready yet is not recreated", () => {
   expect(members(guard.uiDir)).toEqual([]);
 });
 
+// The fakes above replace scopeState, so only this test notices a D-Bus call
+// that systemd does not have.
+const systemd = saved.busctl(["status", "org.freedesktop.systemd1"]).ok;
+test.skipIf(!systemd)("a failed scope is seen and recreated in the real systemd", async () => {
+  Object.assign(prio.io, { ...saved, log: () => {} });
+  Object.assign(prio.paths, { proc: "/proc", cgroup: "/sys/fs/cgroup" });
+  const scope = `orca-ui-priority-test-${process.pid}.scope`;
+  const real = new prio.Guard(prio.managerRoot(process.getuid!()));
+  const dir = join(real.root, prio.WORK_SLICE, scope);
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 50 && !check(); i++) await Bun.sleep(100);
+    expect(check()).toBe(true);
+  };
+  const doomed = Bun.spawn(["sleep", "60"]);
+  const child = Bun.spawn(["sleep", "60"]);
+  try {
+    expect(prio.io.scopeState(scope)).toBe("absent");
+    // Outliving RuntimeMaxSec fails the unit and removes its cgroup.
+    expect(saved.busctl([
+      "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+      "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", scope, "fail", "3",
+      "Slice", "s", prio.WORK_SLICE, "PIDs", "au", "1", String(doomed.pid), "RuntimeMaxUSec", "t", "100000", "0",
+    ]).ok).toBe(true);
+    await until(() => prio.io.scopeState(scope) === "failed");
+    await until(() => real.move([child.pid], dir, scope, prio.WORK_SLICE) === 1);
+    expect(prio.io.scopeState(scope)).toBe("active");
+    expect(prio.cgroupOf(child.pid)).toBe(dir);
+  } finally {
+    doomed.kill();
+    child.kill();
+    await child.exited;
+    prio.io.resetFailed(scope);
+  }
+}, 20_000);
+
 test("cgroupOf reads the live cgroup v2 /proc format", () => {
   prio.paths.proc = "/proc";
   prio.paths.cgroup = "/sys/fs/cgroup";
