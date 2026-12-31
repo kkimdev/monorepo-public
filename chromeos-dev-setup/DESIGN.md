@@ -29,7 +29,7 @@ chromeos-dev-setup/
   cros/               the `cros` CLI and its zsh completion (Nix package,
                       installed by Home Manager)
   system/             local Debian package `cros-dev-system`
-  patch-orca.py       Orca desktop entry and update-prompt patches
+  patch-orca.py       Orca desktop entry, update-prompt and outline-query patches
   memory-recorder.py  per-cgroup memory recorder (user service)
   orca-ui-priority.ts CPU priority for the Orca UI (opt-in via local.nix, Bun)
   workarounds.json    upstream workarounds and their removal conditions
@@ -364,11 +364,12 @@ them at the source rather than asking the user to dismiss each one.
   `orca.dev/whats-new/nudge.json` prompt in the updater chunk; both take
   effect at the next Orca start. The manual Settings → Check for updates
   path still works, which matters when a Nix bump is wanted. Each rewrite
-  inserts its early return right after a stable anchor that must occur
-  exactly once across the main-process chunks, so an Orca bump fails the
-  build with "Re-evaluate Orca <version> asset compatibility" instead of
-  silently leaving prompts on. Renaming the chunk is fine; dropping the
-  anchor is not. The same script aligns the launcher entry's
+  replaces text that must occur exactly once across the main-process
+  chunks, so an Orca bump fails the build with "Re-evaluate Orca <version>
+  asset compatibility" instead of silently dropping the patch. Renaming the
+  chunk is fine; changing that text is not. The same script carries the
+  chat outline query fix of stablyai/orca#98196 until a release has it, and
+  aligns the launcher entry's
   `StartupWMClass` with the window identity Orca carries since
   stablyai/orca#64034 (1.4.307), which llm-agents' entry still misses
   (numtide/llm-agents.nix#14072).

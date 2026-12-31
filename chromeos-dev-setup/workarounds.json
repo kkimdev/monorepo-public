@@ -14,6 +14,13 @@
     "check": { "type": "manual" }
   },
   {
+    "id": "orca-outline-read",
+    "where": "patch-orca.py",
+    "why": "Chat databases created before Orca's journal_items_outline_source index never get it, so opening a long chat read every visible row (gigabytes) to build the message rail and slowed other chat reads. The patch reads only root rows through an index every database has.",
+    "removeWhen": "the packaged Orca release contains stablyai/orca#98196 or an equivalent fix (#98194)",
+    "check": { "type": "github-pr", "repo": "stablyai/orca", "number": 98196 }
+  },
+  {
     "id": "agent-cli-update-prompts",
     "where": "home.nix sessionVariables + activation (silenceAntigravityCliSurvey, silenceCodexUpdateCheck)",
     "why": "The agent CLIs are Nix-managed, so their self-updaters cannot install either; their update prompts only nag about a version Nix already pins.",

@@ -90,7 +90,7 @@ class AsarPatchTests(unittest.TestCase):
                 content.extend(payload)
             parent["files"][parts[-1]] = entry
         self.archive.write_bytes(encode_archive(header, content))
-        # Anchors live under out/main/ in the real archive; the fixture
+        # Rewritten text lives under out/main/ in the real archive; the fixture
         # asset sits there so the search scope sees it.
         self.patches = (("copyOriginal(selection);", "await nativeCopySelection(selection);"),)
         return header, bytes(content)
@@ -129,7 +129,7 @@ class AsarPatchTests(unittest.TestCase):
                 self.assertEqual(
                     patched_asset,
                     self.original_asset.replace(
-                        b"copyOriginal(selection);", b"copyOriginal(selection);await nativeCopySelection(selection);"
+                        b"copyOriginal(selection);", b"await nativeCopySelection(selection);"
                     ),
                 )
                 asset_entry = lookup(after, self.asset_path)
@@ -196,19 +196,17 @@ class AsarPatchTests(unittest.TestCase):
         self.assertNotIn("desktopName", json.loads(self.entry_payload(after, content, "package.json")))
         self.assertIn("StartupWMClass=orca-ide\n", self.desktop.read_text())
 
-    def test_shipped_patches_use_unique_stable_anchors(self):
+    def test_shipped_patches_are_well_formed(self):
         # The shipped list only runs against a real Orca build, where the
-        # anchor's uniqueness decides whether the rewrite still applies.
+        # old text's uniqueness decides whether the rewrite still applies.
         # These checks catch a malformed entry before it can fail a
         # `cros apply`.
         self.assertTrue(ORCA_PATCH.PATCHES)
-        for anchor, insertion in ORCA_PATCH.PATCHES:
-            self.assertTrue(anchor, anchor)
-            # The insertion goes right after the anchor's opening brace.
-            self.assertTrue(anchor.endswith("{"), anchor)
-            self.assertTrue(insertion, insertion)
-            # A guard that already carries the early return is not a site.
-            self.assertNotIn(insertion, anchor)
+        for old, new in ORCA_PATCH.PATCHES:
+            self.assertTrue(old)
+            self.assertTrue(new)
+            # A site that already carries the new text is not a site.
+            self.assertNotIn(new, old)
 
 
 if __name__ == "__main__":
