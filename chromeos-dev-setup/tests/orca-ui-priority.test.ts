@@ -2,7 +2,7 @@
 // Run: bun test ./chromeos-dev-setup/tests/orca-ui-priority.test.ts
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import * as prio from "../orca-ui-priority.ts";
@@ -199,8 +199,9 @@ test("an active scope whose cgroup is not ready yet is not recreated", () => {
 
 // The fakes above replace scopeState, so only this test notices a D-Bus call
 // that systemd does not have.
-const systemd = saved.busctl(["status", "org.freedesktop.systemd1"]).ok;
-test.skipIf(!systemd)("a failed scope is seen and recreated in the real systemd", async () => {
+// It needs to run under the user's systemd, which alone may move processes there.
+const underUserManager = readFileSync("/proc/self/cgroup", "utf8").includes(`/user@${process.getuid!()}.service/`);
+test.skipIf(!underUserManager)("a failed scope is seen and recreated in the real systemd", async () => {
   Object.assign(prio.io, { ...saved, log: () => {} });
   Object.assign(prio.paths, { proc: "/proc", cgroup: "/sys/fs/cgroup" });
   const scope = `orca-ui-priority-test-${process.pid}.scope`;

@@ -43,8 +43,11 @@ jobs:
           python3 -m unittest discover -s chromeos-dev-setup/tests -p 'test_*.py'
           python3 -m unittest discover -s nixpkgs/kakaotalk/tests -p 'test_*.py'
       # Bun from the flake's own nixpkgs, so CI tests the version users run.
+      # Under the user's systemd, where one test creates scopes as the service does.
       - name: TypeScript tests
         run: >
+          XDG_RUNTIME_DIR=/run/user/$(id -u)
+          systemd-run --user --wait --collect --pipe --same-dir --setenv=PATH="$PATH"
           nix shell --accept-flake-config
           --inputs-from "$GITHUB_WORKSPACE/chromeos-dev-setup" nixpkgs#bun
           --command bun test ./chromeos-dev-setup/tests/orca-ui-priority.test.ts ./chromeos-dev-setup/tests/orca-hang-watch.test.ts
