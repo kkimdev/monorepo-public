@@ -1,6 +1,6 @@
 # Local Debian package for the root-owned configuration that must survive
-# without Nix: the adb udev rule, the disk-backed /tmp policy, and Debian's
-# security and stable-updates sources.
+# without Nix: the adb udev rule, the disk-backed /tmp policy, the
+# /dev/shm size limit, and Debian's security and stable-updates sources.
 #
 # The package version embeds a hash of this whole directory: the tree
 # (including DEBIAN/ scripts and the control template) and this recipe, which

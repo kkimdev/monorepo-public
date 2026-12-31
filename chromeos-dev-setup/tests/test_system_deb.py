@@ -42,6 +42,8 @@ PACKAGE_FILES = (
     "/usr/lib/udev/rules.d/51-cros-android.rules",
     "/usr/lib/tmpfiles.d/00-cros-tmp.conf",
     "/usr/lib/systemd/system/tmp.mount.d/50-cros-disk-backed.conf",
+    "/usr/lib/systemd/system/cros-dev-shm-size.service",
+    "/usr/lib/systemd/system/sysinit.target.wants/cros-dev-shm-size.service",
     "/usr/lib/cros-dev-system/debian-sources",
     "/usr/lib/cros-dev-system/nix-daemon-settings",
     "/usr/lib/cros-dev-system/root-mount",
@@ -181,6 +183,19 @@ class MaintainerScriptSyntaxTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class DevShmLimitTest(unittest.TestCase):
+    def test_unit_is_enabled_and_escapes_the_percentage(self):
+        units = SYSTEM / "tree/usr/lib/systemd/system"
+        unit = units / "cros-dev-shm-size.service"
+        link = units / "sysinit.target.wants" / unit.name
+        self.assertEqual(link.resolve(), unit.resolve())
+        # A single % is a systemd specifier; %% reaches mount as one %.
+        self.assertIn(
+            "ExecStart=/usr/bin/mount -o remount,size=25%% /dev/shm\n",
+            unit.read_text(),
+        )
 
 
 @unittest.skipUnless(os.environ.get("CROS_SLOW_TESTS") == "1", "slow podman container test; set CROS_SLOW_TESTS=1")

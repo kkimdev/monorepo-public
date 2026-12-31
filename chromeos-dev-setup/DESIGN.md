@@ -137,6 +137,14 @@ tree and the recipe that builds it).
   files keep their extents until rewritten, which is why the space is
   reclaimed gradually (`cros clean` compresses what stayed uncompressed). `/tmp` is the same filesystem but its
   subvolume is `chattr +C` (below), so build scratch stays uncompressed.
+- `/dev/shm` limit: `cros-dev-shm-size.service` remounts `/dev/shm` with
+  `size=25%` early in every boot (`sysinit.target`), and `postinst` runs it so
+  `cros apply` is enough. The kernel resolves the percentage at mount time, so
+  the limit follows the RAM installed at that boot. The kernel default of 50%
+  assumes the other half stays available, which is not true here: ChromeOS
+  takes back part of the VM's RAM, there is no swap, and killing a process does
+  not free tmpfs files. On 2027-01-01 build output there reached 17 GB and left
+  about 1 GB for everything else. Put large scratch files in `/tmp` (disk).
 - `postinst configure`: creates the btrfs subvolume `/var/lib/tmp` with a
   MemTotal/2 quota and no-CoW, enables the Nix daemon and root mount settings,
   writes the Debian sources, then reloads systemd and udev when they are
@@ -477,6 +485,7 @@ the edit-test loop stays quick on a loaded machine.
 | Root configuration | local Debian package | marker files; system-manager; imperative script; manifest file; systemd-confext; Ansible |
 | Store deduplication | daemon-side `auto-optimise-store` in `/etc/nix/nix.custom.conf`, owned by the system package | `nix.settings` in `home.nix` (writes the client config; the daemon adds store paths, so it would not apply); NixOS-style system settings (no NixOS); relying on `cros clean` alone (the store stays unoptimised between runs) |
 | Root filesystem compression | btrfs `compress=zstd:3` on `/` through an fstab entry owned by the system package, remounted immediately and again by `systemd-remount-fs` at boot | no compression (the store is the largest text/binary tree on the disk); `compress-force` (wastes CPU on already-compressed data with no space gain); a systemd remount unit (reimplements `systemd-remount-fs`); per-subvolume mounts (more units for the same filesystem-wide option); re-compressing everything with a live-root defrag (riskier than the space is worth) |
+| `/dev/shm` size | 25% of RAM, remounted by a packaged unit at boot | kernel default 50% (starves the VM when ChromeOS reclaims RAM); a fixed size (wrong when RAM changes); an `/etc/fstab` entry (edits a file the package does not own, and needs its own removal code); `dev-shm.mount` options (ignored: systemd has already mounted it) |
 | Login shell | bash execs zsh | `chsh` to the Nix zsh (terminal fails to open if the profile breaks) |
 | Desktop entries | Home Manager links | `rm -rf` + copy (deletes unrelated entries); own manifest |
 | Update flow | `bump` commits, `publish` pushes | push inside `bump` |

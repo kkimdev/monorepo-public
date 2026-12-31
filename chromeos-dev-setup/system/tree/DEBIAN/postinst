@@ -80,6 +80,8 @@ reload_services() {
     # Never fail the package transaction because a service is not running.
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
+        systemctl restart cros-dev-shm-size.service ||
+            echo "WARNING: could not limit /dev/shm now (it may hold more than the limit); the next boot applies it." >&2
     fi
     if command -v udevadm >/dev/null 2>&1 && udevadm control --ping >/dev/null 2>&1; then
         udevadm control --reload-rules || true
