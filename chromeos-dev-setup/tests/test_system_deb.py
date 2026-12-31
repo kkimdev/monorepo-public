@@ -42,6 +42,7 @@ PACKAGE_FILES = (
     "/usr/lib/udev/rules.d/51-cros-android.rules",
     "/usr/lib/tmpfiles.d/00-cros-tmp.conf",
     "/usr/lib/systemd/system/tmp.mount.d/50-cros-disk-backed.conf",
+    "/usr/lib/systemd/system/nix-daemon.service.d/50-cros-memory.conf",
     "/usr/lib/cros-dev-system/debian-sources",
     "/usr/lib/cros-dev-system/nix-daemon-settings",
     "/usr/lib/cros-dev-system/root-mount",
@@ -439,10 +440,13 @@ class PackageContainerTest(unittest.TestCase):
 
     def test_managed_nix_and_fstab_lines(self):
         container = self.prepare()
-        # A machine with Determinate Nix, including a line setup.bash wrote.
+        # A machine with Determinate Nix, including a line setup.bash wrote and
+        # a stale limit for the script to replace.
         self.write_file(container, "/etc/nix/nix.conf", "!include nix.custom.conf\n")
         self.write_file(
-            container, "/etc/nix/nix.custom.conf", "extra-trusted-users = alice\n"
+            container,
+            "/etc/nix/nix.custom.conf",
+            "extra-trusted-users = alice\nmax-jobs = 99\n",
         )
         # An unrelated entry, and a stale root entry for this script to replace.
         self.write_file(
@@ -455,11 +459,19 @@ class PackageContainerTest(unittest.TestCase):
         env = "CROS_DEV_SYSTEM_ROOT_DEVICE=/dev/vdb"
         self.install(container, env)
 
-        self.assertEqual(
-            self.exec_in(container, "cat /etc/nix/nix.custom.conf").stdout,
+        max_jobs = max(1, int(self.exec_in(container, "nproc").stdout) // 4)
+        nix_settings = (
             "extra-trusted-users = alice\n"
             "# cros-dev-system: hardlink identical files in the store\n"
-            "auto-optimise-store = true\n",
+            "auto-optimise-store = true\n"
+            "# cros-dev-system: concurrent builds (CPUs / cores)\n"
+            f"max-jobs = {max_jobs}\n"
+            "# cros-dev-system: CPUs per build\n"
+            "cores = 4\n"
+        )
+        self.assertEqual(
+            self.exec_in(container, "cat /etc/nix/nix.custom.conf").stdout,
+            nix_settings,
         )
         self.assertEqual(
             self.exec_in(container, "cat /etc/fstab").stdout,
@@ -468,7 +480,7 @@ class PackageContainerTest(unittest.TestCase):
             "/dev/vdb / btrfs rw,relatime,compress=zstd:3 0 0\n",
         )
 
-        # Re-running the scripts is idempotent: one setting line, one root entry.
+        # Re-running the scripts is idempotent: one line per setting, one root entry.
         self.exec_in(
             container,
             f"{env} sh /usr/lib/cros-dev-system/root-mount && "
@@ -481,10 +493,8 @@ class PackageContainerTest(unittest.TestCase):
             "/dev/vdb / btrfs rw,relatime,compress=zstd:3 0 0\n",
         )
         self.assertEqual(
-            self.exec_in(
-                container, "grep -c auto-optimise-store /etc/nix/nix.custom.conf"
-            ).stdout,
-            "1\n",
+            self.exec_in(container, "cat /etc/nix/nix.custom.conf").stdout,
+            nix_settings,
         )
 
         # A nix.conf that stopped including the file is reported, not fatal.

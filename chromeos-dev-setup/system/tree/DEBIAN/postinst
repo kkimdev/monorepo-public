@@ -68,7 +68,7 @@ configure_disk_backed_tmp() {
 # package still has to configure when Nix is absent or / is not btrfs.
 configure_nix_daemon() {
     sh /usr/lib/cros-dev-system/nix-daemon-settings ||
-        echo "WARNING: could not enable auto-optimise-store; identical files in the store stay duplicated until 'cros clean'." >&2
+        echo "WARNING: could not write the Nix daemon settings; store deduplication and build parallelism limits may be off." >&2
 }
 
 configure_root_mount() {
