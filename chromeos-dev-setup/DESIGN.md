@@ -460,9 +460,10 @@ still use every idle core. The UI scope then stalled 4% of the time.
 came back, and the restart destroyed the evidence. It is a diagnostic: delete
 it when Orca's hangs are understood.
 
-- A timer asks `orca-ide status` every minute. Orca's main process answers it,
+- A timer asks `orca-ide status` every 5 minutes (the CLI takes about 1 s of
+  CPU and 200 MB for a moment). Orca's main process answers it,
   so an idle Orca passes and a hung one gives `runtime_timeout`; any other
-  failure is not counted. After three timeouts in a row it writes a report to
+  failure is not counted. After three timeouts a minute apart it writes a report to
   `~/.local/state/orca-hang-watch/` (JavaScript stack, threads, log ends),
   shows one ChromeOS notification and waits until Orca answers or is gone.
 - It never stops or restarts Orca. It opens Node's inspector (`SIGUSR1`, local
@@ -483,10 +484,10 @@ it when Orca's hangs are understood.
     };
   };
   systemd.user.timers.orca-hang-watch = {
-    Unit.Description = "Check every minute that Orca answers";
+    Unit.Description = "Check every 5 minutes that Orca answers";
     Timer = {
       OnBootSec = "2min";
-      OnUnitInactiveSec = "1min"; # after a hang ends, not while it is watched
+      OnUnitInactiveSec = "5min"; # after a hang ends, not while it is watched
     };
     Install.WantedBy = [ "timers.target" ];
   };

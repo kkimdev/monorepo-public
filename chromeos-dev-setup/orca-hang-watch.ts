@@ -4,9 +4,9 @@
  * A diagnostic, meant to be deleted once Orca's hangs are understood: on
  * 2027-01-01 Orca hung for hours, and restarting it destroyed the evidence.
  *
- * A timer starts it every minute. `orca-ide status` answers from Orca's main
- * process, so it tells a hung Orca from an idle one. After CHECKS timeouts in
- * a row it writes a report, shows one ChromeOS notification, and stays until
+ * A timer starts it every 5 minutes. `orca-ide status` answers from Orca's main
+ * process, so it tells a hung Orca from an idle one. After CHECKS timeouts,
+ * RETRY_MS apart, it writes a report, shows one ChromeOS notification, and stays until
  * Orca answers again or is gone, so one hang gives one report. It never stops
  * or restarts Orca.
  *
