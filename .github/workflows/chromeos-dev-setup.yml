@@ -37,11 +37,13 @@ jobs:
       - name: Unit tests
         # Slower nix-eval/build/container tests are opt-in locally
         # (CROS_SLOW_TESTS); CI always runs the full suite.
+        # --durations 0 lists every test's time, slowest first. It leaves out
+        # setUpClass; the -v lines' timestamps show that.
         env:
           CROS_SLOW_TESTS: "1"
         run: |
-          python3 -m unittest discover -s chromeos-dev-setup/tests -p 'test_*.py'
-          python3 -m unittest discover -s nixpkgs/kakaotalk/tests -p 'test_*.py'
+          python3 -m unittest discover -v --durations 0 -s chromeos-dev-setup/tests -p 'test_*.py'
+          python3 -m unittest discover -v --durations 0 -s nixpkgs/kakaotalk/tests -p 'test_*.py'
       # Bun from the flake's own nixpkgs, so CI tests the version users run.
       # Under the user's systemd, where one test creates scopes as the service does.
       - name: TypeScript tests
