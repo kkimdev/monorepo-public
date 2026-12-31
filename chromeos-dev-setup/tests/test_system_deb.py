@@ -16,6 +16,7 @@ below needs no build and always runs.
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -209,31 +210,71 @@ class PackageContainerTest(unittest.TestCase):
         ).returncode != 0:
             raise unittest.SkipTest("podman is not usable")
         cls.deb = build_deb()
-        cls.containers = []
-        cls.image_preexisting = (
-            subprocess.run(
-                [PODMAN, "image", "exists", IMAGE],
-                capture_output=True,
-            ).returncode
-            == 0
-        )
-        if not cls.image_preexisting:
+        if subprocess.run(
+            [PODMAN, "image", "exists", IMAGE], capture_output=True
+        ).returncode != 0:
+            cls.addClassCleanup(cls.podman_quiet, "rmi", "-f", IMAGE)
             run([PODMAN, "pull", IMAGE], timeout=900)
+        cls.prepared_image = cls.build_prepared_image()
+
+    @staticmethod
+    def podman_quiet(*args):
+        subprocess.run([PODMAN, *args], capture_output=True)
 
     @classmethod
-    def tearDownClass(cls):
-        for name in cls.containers:
-            subprocess.run(
-                [PODMAN, "rm", "-f", name],
-                capture_output=True,
-            )
-        if not cls.image_preexisting:
-            subprocess.run(
-                [PODMAN, "rmi", "-f", IMAGE],
-                capture_output=True,
-            )
+    def start_container(cls, image, add_cleanup):
+        name = f"cros-dev-system-test-{uuid.uuid4().hex[:12]}"
+        # `sleep` as PID 1 ignores SIGTERM, so do not wait for it to stop.
+        add_cleanup(cls.podman_quiet, "rm", "-f", "-t", "0", name)
+        run(
+            [PODMAN, "run", "-d", "--name", name, image, "sleep", "infinity"],
+            timeout=120,
+        )
+        return name
 
-    def exec_in(self, container, script, check=True, timeout=900):
+    @classmethod
+    def build_prepared_image(cls):
+        """Debian with systemd, vim-tiny, the package's dependencies, and its file.
+
+        Every test starts its own container from this image, so the slow
+        dependency downloads happen once.
+        """
+        container = cls.start_container(IMAGE, cls.addClassCleanup)
+        cls.exec_in(
+            container,
+            "apt-get update -qq && "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
+            "systemd vim-tiny",
+        )
+
+        # Plain Debian has no cros-im, so satisfy the dependency locally.
+        cls.write_file(container, "/tmp/cros-im/DEBIAN/control", CROS_IM_CONTROL)
+        cls.exec_in(
+            container,
+            "dpkg-deb --build /tmp/cros-im /tmp/cros-im.deb >/dev/null && "
+            "dpkg -i /tmp/cros-im.deb >/dev/null",
+        )
+        cls.exec_in(
+            container,
+            "DEBIAN_FRONTEND=noninteractive apt-get satisfy -y -qq "
+            + shlex.quote(deb_field(cls.deb, "Depends")),
+        )
+
+        run(
+            [PODMAN, "cp", str(cls.deb), f"{container}:/tmp/cros-dev-system.deb"],
+            timeout=120,
+        )
+        image = f"localhost/{container}"
+        cls.addClassCleanup(cls.podman_quiet, "rmi", "-f", image)
+        run([PODMAN, "commit", container, image], timeout=300)
+        return image
+
+    def prepare(self):
+        """Start this test's own container from the prepared image."""
+        return self.start_container(self.prepared_image, self.addCleanup)
+
+    @staticmethod
+    def exec_in(container, script, check=True, timeout=900):
         return subprocess.run(
             [PODMAN, "exec", container, "sh", "-c", script],
             capture_output=True,
@@ -242,7 +283,8 @@ class PackageContainerTest(unittest.TestCase):
             timeout=timeout,
         )
 
-    def write_file(self, container, path, content):
+    @staticmethod
+    def write_file(container, path, content):
         subprocess.run(
             [
                 PODMAN,
@@ -259,39 +301,6 @@ class PackageContainerTest(unittest.TestCase):
             text=True,
             check=True,
         )
-
-    def new_container(self):
-        name = f"cros-dev-system-test-{uuid.uuid4().hex[:12]}"
-        run(
-            [PODMAN, "run", "-d", "--name", name, IMAGE, "sleep", "infinity"],
-            timeout=120,
-        )
-        self.containers.append(name)
-        return name
-
-    def prepare(self):
-        """Start a container with systemd, vim-tiny, and a dummy cros-im."""
-        container = self.new_container()
-        self.exec_in(
-            container,
-            "apt-get update -qq && "
-            "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
-            "systemd vim-tiny",
-        )
-
-        # Plain Debian has no cros-im, so satisfy the dependency locally.
-        self.write_file(container, "/tmp/cros-im/DEBIAN/control", CROS_IM_CONTROL)
-        self.exec_in(
-            container,
-            "dpkg-deb --build /tmp/cros-im /tmp/cros-im.deb >/dev/null && "
-            "dpkg -i /tmp/cros-im.deb >/dev/null",
-        )
-
-        run(
-            [PODMAN, "cp", str(self.deb), f"{container}:/tmp/cros-dev-system.deb"],
-            timeout=120,
-        )
-        return container
 
     def install(self, container, env=""):
         result = self.exec_in(
