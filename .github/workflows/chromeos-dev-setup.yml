@@ -47,7 +47,7 @@ jobs:
         run: >
           nix shell --accept-flake-config
           --inputs-from "$GITHUB_WORKSPACE/chromeos-dev-setup" nixpkgs#bun
-          --command bun test ./chromeos-dev-setup/tests/orca-ui-priority.test.ts
+          --command bun test ./chromeos-dev-setup/tests/orca-ui-priority.test.ts ./chromeos-dev-setup/tests/orca-hang-watch.test.ts
       # The example host data in chromeos-dev-setup/host-example keeps this pure.
       - name: Evaluate the Home Manager configuration
         run: >

@@ -32,6 +32,7 @@ chromeos-dev-setup/
   patch-orca.py       Orca desktop entry, update-prompt and outline-query patches
   memory-recorder.py  per-cgroup memory recorder (user service)
   orca-ui-priority.ts CPU priority for the Orca UI (opt-in via local.nix, Bun)
+  orca-hang-watch.ts Evidence when Orca hangs (opt-in via local.nix, Bun)
   workarounds.json    upstream workarounds and their removal conditions
   tests/
 nixpkgs/kakaotalk/    referenced by relative path
@@ -451,6 +452,45 @@ still use every idle core. The UI scope then stalled 4% of the time.
 - Not covered: `MemoryLow` for the UI has no effect while `user.slice` has
   no memory protection (needs root), and Nix daemon builds run in
   `system.slice`, outside the user manager.
+
+## Orca hang evidence
+
+`orca-hang-watch` (opt-in through `local.nix`) records why Orca hangs. On
+2027-01-01 Orca stopped during a memory shortage, did not recover when memory
+came back, and the restart destroyed the evidence. It is a diagnostic: delete
+it when Orca's hangs are understood.
+
+- A timer asks `orca-ide status` every minute. Orca's main process answers it,
+  so an idle Orca passes and a hung one gives `runtime_timeout`; any other
+  failure is not counted. After three timeouts in a row it writes a report to
+  `~/.local/state/orca-hang-watch/` (JavaScript stack, threads, log ends),
+  shows one ChromeOS notification and waits until Orca answers or is gone.
+- It never stops or restarts Orca. It opens Node's inspector (`SIGUSR1`, local
+  port 9229) only on a hung Orca, and asks Orca to close it afterwards; until
+  then, or if Orca never recovers, local programs can connect to it.
+- Not covered: a frozen window whose main process still answers.
+- It is separate from `orca-ui-priority`, whose one-second loop must not wait
+  for a hung Orca, and from `memory-recorder`, which must never spawn.
+- Enable it:
+
+  ```nix
+  systemd.user.services.orca-hang-watch = {
+    Unit.Description = "Record why Orca hangs, and notify";
+    Service = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.bun}/bin/bun run ${inputs.self}/orca-hang-watch.ts";
+      Environment = "PATH=%h/.nix-profile/bin:/usr/bin:/bin"; # orca-ide, busctl
+    };
+  };
+  systemd.user.timers.orca-hang-watch = {
+    Unit.Description = "Check every minute that Orca answers";
+    Timer = {
+      OnBootSec = "2min";
+      OnUnitInactiveSec = "1min"; # after a hang ends, not while it is watched
+    };
+    Install.WantedBy = [ "timers.target" ];
+  };
+  ```
 
 ## Workarounds
 
