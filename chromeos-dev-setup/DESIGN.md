@@ -256,9 +256,9 @@ the chunks. `df` hardly changes. The gain is unallocated space, which
   in that order, so each chunk freed costs the least data rewritten. Each call
   moves at most 5 chunks (`limit=5`), and each call is a step followed by a rest
   three times as long, as the other steps do.
-- It ends at the goal, when no chunk is 30% full or less, or when a step frees no
-  unallocated space. A step that gains nothing (its data went into a new chunk as
-  large as the one freed) ends the run rather than repeating it.
+- It ends at the goal or after the last level. A step that gains nothing (its data
+  went into a new chunk, or a program took the space meanwhile) moves on to the
+  next level rather than repeating, so the run always ends.
 - A balance that btrfs has running or paused is left alone and reported; the step
   does not fail. Ctrl-C or SIGTERM during a step cancels the balance, which keeps the
   chunks already moved, so a paused balance is never left behind. A SIGKILL cannot

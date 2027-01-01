@@ -204,7 +204,7 @@ class Balance(unittest.TestCase):
         self.assertEqual(device.starts(), [START.format(usage) for usage in (0, 0, 10, 20, 30)])
         self.assertEqual(device.steps, [])
         self.assertIn("balancing data chunks, 2.0% of the device", messages)
-        self.assertIn("(no data chunk is 30% full or less)", messages)
+        self.assertIn("(no more to gain from data chunks up to 30% full)", messages)
 
     def test_a_device_with_enough_unallocated_is_left_alone(self):
         # Just above the low share, and the goal: neither starts a balance.
@@ -235,7 +235,7 @@ class Balance(unittest.TestCase):
         device = FakeBtrfs(10 * GIB, [("done", 0, 10 * GIB)] * len(reclaim.USAGE_LEVELS))
         messages, _ = self.run_rebalance(device)
         self.assertEqual(device.starts(), [START.format(usage) for usage in reclaim.USAGE_LEVELS])
-        self.assertIn("(no data chunk is 30% full or less)", messages)
+        self.assertIn("(no more to gain from data chunks up to 30% full)", messages)
         self.assertEqual(device.steps, [])
 
     def test_levels_rise_only_after_a_level_has_nothing_left(self):
@@ -245,11 +245,12 @@ class Balance(unittest.TestCase):
         self.run_rebalance(device)
         self.assertEqual(device.starts(), [START.format(usage) for usage in (0, 0, 10, 10, 20, 30)])
 
-    def test_a_step_that_gains_no_space_ends_the_run(self):
-        device = FakeBtrfs(10 * GIB, [("done", 3, 10 * GIB)])
+    def test_a_step_that_gains_no_space_moves_on_to_the_next_level(self):
+        device = FakeBtrfs(10 * GIB, [("done", 3, 10 * GIB), ("done", 3, 9 * GIB),
+                                      ("done", 5, 60 * GIB)])
         messages, _ = self.run_rebalance(device)
-        self.assertEqual(len(device.starts()), 1)
-        self.assertIn("(a step gained no unallocated space)", messages)
+        self.assertEqual(device.starts(), [START.format(usage) for usage in (0, 10, 20)])
+        self.assertIn("(reached the goal)", messages)
 
     def test_each_step_is_followed_by_a_rest(self):
         device = FakeBtrfs(10 * GIB, [("done", 5, 20 * GIB)] + [("done", 0, 20 * GIB)] * 4)

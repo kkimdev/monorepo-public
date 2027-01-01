@@ -457,12 +457,12 @@ def balance_levels(root, size, free, progress):
             if not moved:
                 break  # no chunk is this empty; try the next level
             _, after = unallocated(root)
-            if after <= free:
-                return "a step gained no unallocated space"
-            free = after
+            gained, free = after > free, after
+            if not gained:
+                break  # repeating this level could go on forever; fuller chunks may still help
     if free >= goal:
         return "reached the goal"
-    return f"no data chunk is {USAGE_LEVELS[-1]}% full or less"
+    return f"no more to gain from data chunks up to {USAGE_LEVELS[-1]}% full"
 
 
 def rebalance(root, progress):
