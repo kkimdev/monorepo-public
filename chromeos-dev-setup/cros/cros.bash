@@ -40,7 +40,7 @@ readonly COMMANDS=(
   "audit||Report cooldown shortfalls, downgrades, and pending Debian security fixes."
   "bump|[input...]|Maintainer: pull main, update inputs (cooldown), apply, commit."
   "publish||Maintainer: push bump commits to main, releasing them to all."
-  "clean||Delete generations over 14 days old, collect garbage, compress, deduplicate."
+  "clean||Delete generations over 14 days old, collect garbage, compress, deduplicate, balance btrfs chunks (frees unallocated space)."
   "reset|[--hard]|Start stopped desktop services; --hard restarts them."
   "browse|[path]|Open a folder in the ChromeOS browser (default: current folder)."
 )

@@ -188,7 +188,7 @@ has read the whole script before any command can read the piped stdin.
 | `cros audit` | Report what drifted or got worse without a build: third-party inputs the lock took before the 7-day cooldown, package downgrades between the previous and active generation, and Debian security updates `sync` has not installed yet. Exits 1 when it finds any. Uses only local data. |
 | `cros bump [--no-cooldown] [input…]` | Maintainer: first repairs leftovers of an interrupted earlier bump (orphan candidate/restore temporaries, an empty or invalid `flake.lock` restored from `HEAD`), then requires a clean `main` and a Git identity; `git pull --ff-only` (so the commit can be published), update the inputs with a 7-day cooldown (below) into a candidate lock that is validated and renamed over `flake.lock`, `apply`, print input and package-version changes and workaround status, commit only `flake.lock`. When inputs are already current but the pull brought commits, it applies them. Does not push. |
 | `cros publish` | Maintainer: requires a clean `main` that is ahead of and descends from `origin/main`; push. |
-| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. Last, compress what btrfs stored uncompressed and let equal files share their blocks (below). |
+| `cros clean` | Delete generations older than 14 days (recent ones stay for rollback), collect garbage, optimise the store. `auto-optimise-store` keeps the store optimised between runs. Last, compress what btrfs stored uncompressed, let equal files share their blocks, and balance data chunks when unallocated space is low (below). |
 | `cros reset [--hard]` | Start inactive desktop services; `--hard` restarts them (closes GUI apps). |
 | `cros browse [dir]` | Resolve `dir` (default: current folder) to an absolute path and send it as a `file://` URL to the host through `garcon --client --url`. The ChromeOS browser lists the folder. The Files app cannot be opened at a folder this way: the host rejects `chrome://` and `chrome-extension://` URLs, and `--selectfile` only opens a picker. Paths under `/mnt/shared/MyFiles` are sent as `/mnt/chromeos/MyFiles/...`, the host's name for My files: a marker file written under the guest path appeared in the host's Downloads picker. The host cannot map other `/mnt/shared` folders (the guest's `/mnt/shared/LinuxFiles` is not the home folder), so they are refused with the host's error. |
 
@@ -238,6 +238,35 @@ compression, in 160,000 extra copies.
   block hashes and, for `bees`, a daemon.
 - It comes after compression, which would end the sharing, and rests the same
   way. New copies are not shared until the next run.
+
+Then balancing (`rebalance` in `cros/reclaim.py`). btrfs hands the device out in
+chunks of about 1 GiB; the part no chunk has yet is unallocated space. When it
+runs out, metadata cannot grow and writes fail with ENOSPC although `df` still
+shows free space. On one machine 502 of 512 GiB were allocated while 370 GiB were
+used, and 102 data chunks were under 30% full. Compression and sharing leave the
+chunks as they are; balancing moves the data out of the emptiest ones, which frees
+the chunks. `df` hardly changes. The gain is unallocated space, which
+`btrfs filesystem usage` reports as "Device unallocated".
+
+- It runs only when unallocated space is under 5% of the device, and stops at 10%.
+  Both are shares, so no size is written into the code. At 5%, a 512 GiB device
+  has about 25 GiB unallocated: room for the file system to grow while the balance
+  runs. The machine above (2%) qualifies.
+- Data chunks only (`-d`), never metadata. The levels are 0, 10, 20, and 30% full,
+  in that order, so each chunk freed costs the least data rewritten. Each call
+  moves at most 5 chunks (`limit=5`), and each call is a step followed by a rest
+  three times as long, as the other steps do.
+- It ends at the goal or after the last level. A step that gains nothing (its data
+  went into a new chunk, or a program took the space meanwhile) moves on to the
+  next level rather than repeating, so the run always ends.
+- A balance that btrfs has running or paused is left alone and reported; the step
+  does not fail. Ctrl-C or SIGTERM during a step cancels the balance, which keeps the
+  chunks already moved, so a paused balance is never left behind. A SIGKILL cannot
+  be handled: a balance it leaves paused is reported and left alone by the next run.
+- An error, such as ENOSPC, prints a message and exits with status 1. The
+  compression and sharing before it are kept.
+- It comes last because compression and sharing change how full the chunks are.
+  The balance then works from their result.
 
 Update cooldown: `bump` moves each third-party GitHub input only to its
 newest commit at least 7 days old, found through the GitHub commits API
@@ -523,6 +552,7 @@ the edit-test loop stays quick on a loaded machine.
 | Per-user customization | `~/.config/cros/host/local.nix` | none |
 | Packages | all shared for now | split shared/personal |
 | In-repo packages | relative path | GitHub URL + lock bump |
+| btrfs unallocated space | balance data chunks in `clean` when under 5% of the device, to 10% | `btrfs balance start` with no filter (rewrites everything); `-musage` (metadata: the problem is unallocated space, not metadata); a timer (`clean` already runs the heavy work, and the rests keep it quiet); pausing on interrupt instead of cancelling (a paused balance blocks later runs until someone resumes or cancels it) |
 | Root configuration | local Debian package | marker files; system-manager; imperative script; manifest file; systemd-confext; Ansible |
 | Store deduplication | daemon-side `auto-optimise-store` in `/etc/nix/nix.custom.conf`, owned by the system package | `nix.settings` in `home.nix` (writes the client config; the daemon adds store paths, so it would not apply); NixOS-style system settings (no NixOS); relying on `cros clean` alone (the store stays unoptimised between runs) |
 | Root filesystem compression | btrfs `compress=zstd:3` on `/` through an fstab entry owned by the system package, remounted immediately and again by `systemd-remount-fs` at boot | no compression (the store is the largest text/binary tree on the disk); `compress-force` (wastes CPU on already-compressed data with no space gain); a systemd remount unit (reimplements `systemd-remount-fs`); per-subvolume mounts (more units for the same filesystem-wide option); re-compressing everything with a live-root defrag (riskier than the space is worth) |

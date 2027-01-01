@@ -1,4 +1,4 @@
-"""Reclaim space from btrfs (`cros clean`): compress, then share equal files. See ../DESIGN.md.
+"""Reclaim space from btrfs (`cros clean`): compress, share equal files, then balance. See ../DESIGN.md.
 
 btrfs compresses new writes only, gives up on a file whose data once did not
 shrink, and cannot shrink a write of one 4 KiB block. So files from before
@@ -10,6 +10,9 @@ Files with equal contents then share one copy on the disk. The kernel compares
 them itself before it shares anything, and a later write to one of them gets
 its own blocks, so nothing tells the files apart from separate ones.
 
+Last, when little of the device is unallocated, data is moved out of the
+emptiest data chunks so that the chunks are freed for new allocations.
+
 Usage (as root): reclaim.py FOLDER    everything below it on its file system
 """
 
@@ -18,7 +21,9 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -41,6 +46,19 @@ SAMPLES = 4
 # is what leaves the computer to others.
 REST = 3
 MAX_FILES = 500
+# btrfs hands the device out in chunks (1 GiB for data). Unallocated space is
+# the part no chunk has yet; when it runs out, metadata cannot grow and writes
+# fail with ENOSPC although `df` still shows free space. The limits are shares
+# of the device, so they hold for any size. At 5% a 512 GiB device has about
+# 25 GiB, enough room for the file system to grow while a balance runs. The
+# balance stops at 10%, so that one run leaves a margin rather than a few chunks.
+LOW_UNALLOCATED = 0.05
+GOAL_UNALLOCATED = 0.10
+# Data chunks are moved emptiest first: each level moves the chunks that are at
+# most this full, so each chunk freed costs the least data rewritten.
+USAGE_LEVELS = (0, 10, 20, 30)
+# Chunks moved by one btrfs call. Each call is a step, followed by a rest.
+CHUNKS_PER_STEP = 5
 
 FS_IOC_GETFLAGS = 0x80086601
 # btrfs never compresses a file with this attribute (`chattr +C`).
@@ -376,6 +394,108 @@ def work_off(verb, work, act, progress, rest=REST):
     return freed
 
 
+class BalanceError(Exception):
+    """btrfs refused a balance, or printed something this script does not understand."""
+
+
+def btrfs(*arguments):
+    """Runs btrfs as root; returns (exit status, output with errors included)."""
+    result = subprocess.run(["btrfs", *arguments], capture_output=True, text=True, check=False)
+    return result.returncode, result.stdout + result.stderr
+
+
+def unallocated(root):
+    """(device size, unallocated space) in bytes, as btrfs reports them."""
+    _, output = btrfs("filesystem", "usage", "-b", str(root))
+    size = re.search(r"Device size:\s+(\d+)", output)
+    free = re.search(r"Device unallocated:\s+(\d+)", output)
+    if not size or not free:
+        raise BalanceError(f"btrfs reports no device sizes: {output.strip()}")
+    return int(size.group(1)), int(free.group(1))
+
+
+def balance_state(root):
+    """'none', 'running', or 'paused': the balance btrfs has on root."""
+    _, output = btrfs("balance", "status", str(root))
+    if "No balance found" in output:
+        return "none"
+    found = re.search(r"\b(running|paused)\b", output)
+    if not found:
+        raise BalanceError(f"balance status failed: {output.strip()}")
+    return found.group(1)
+
+
+def balance_step(root, usage):
+    """Moves up to CHUNKS_PER_STEP data chunks at most usage% full; returns how many moved.
+
+    Returns None when btrfs refuses because another balance is running or paused.
+    """
+    code, output = btrfs("balance", "start", f"-dusage={usage},limit={CHUNKS_PER_STEP}",
+                         "--", str(root))
+    if code:
+        if balance_state(root) != "none":
+            return None
+        raise BalanceError(output.strip())
+    found = re.search(r"had to relocate (\d+) out of", output)
+    if not found:
+        raise BalanceError(f"unexpected balance output: {output.strip()}")
+    return int(found.group(1))
+
+
+def balance_levels(root, size, free, progress):
+    """Runs balance steps, emptiest chunks first, until the goal; returns why it stopped."""
+    goal = size * GOAL_UNALLOCATED
+    for usage in USAGE_LEVELS:
+        while free < goal:
+            progress.show(f"balancing data chunks, {free * 100 / size:.1f}% unallocated, "
+                          f"goal {GOAL_UNALLOCATED:.0%}", now=True)
+            began = time.monotonic()
+            moved = balance_step(root, usage)
+            if moved is None:
+                return "another balance is running or paused"
+            time.sleep((time.monotonic() - began) * REST)
+            if not moved:
+                break  # no chunk is this empty; try the next level
+            _, after = unallocated(root)
+            gained, free = after > free, after
+            if not gained:
+                break  # repeating this level could go on forever; fuller chunks may still help
+    if free >= goal:
+        return "reached the goal"
+    return f"no more to gain from data chunks up to {USAGE_LEVELS[-1]}% full"
+
+
+def rebalance(root, progress):
+    """Balances data chunks while unallocated space is low; see the constants above."""
+    state = balance_state(root)
+    if state != "none":
+        print(f"cros: a balance is {state}; leaving it alone", file=sys.stderr, flush=True)
+        return
+    size, free = unallocated(root)
+    if free >= size * LOW_UNALLOCATED:
+        print(f"cros: balancing not needed; {free * 100 / size:.1f}% of the device is unallocated",
+              file=sys.stderr, flush=True)
+        return
+    print(f"cros: balancing data chunks, {free * 100 / size:.1f}% of the device is unallocated "
+          "(slowly; Ctrl-C is safe)", file=sys.stderr, flush=True)
+    try:
+        reason = balance_levels(root, size, free, progress)
+    except BaseException:
+        # An interrupted btrfs call can leave its balance paused. Cancelling keeps
+        # the chunks already moved; a paused balance is never left behind.
+        if balance_state(root) != "none":
+            code, output = btrfs("balance", "cancel", str(root))
+            if code:
+                print(f"cros: could not cancel the balance ({output.strip()}); "
+                      f"run: btrfs balance cancel {root}", file=sys.stderr, flush=True)
+        raise
+    finally:
+        progress.clear()
+    _, now = unallocated(root)
+    print(f"cros: balancing gained {(now - free) / 1e9:.1f} GB of unallocated space, "
+          f"now {now * 100 / size:.1f}% ({reason})", file=sys.stderr, flush=True)
+
+
 def main(root):
     if not is_btrfs(root):
         return
@@ -391,11 +511,19 @@ def main(root):
     print("cros: sharing equal files (slowly; Ctrl-C is safe)", file=sys.stderr, flush=True)
     freed = work_off("sharing", list(sharing_steps(root, progress)), share, progress)
     print(f"cros: sharing freed {max(freed, 0) / 1e9:.1f} GB", file=sys.stderr, flush=True)
+    # Last: both steps above change how full the chunks are.
+    rebalance(root, progress)
 
 
 if __name__ == "__main__":
+    # A termination signal ends the run as Ctrl-C does, so a balance is cancelled, not left paused.
+    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
     try:
         main(Path(sys.argv[1]))
     except KeyboardInterrupt:
         print(file=sys.stderr)
         sys.exit(130)
+    except BalanceError as error:
+        print(f"cros: balancing failed: {error}. The steps before it are kept.",
+              file=sys.stderr, flush=True)
+        sys.exit(1)
