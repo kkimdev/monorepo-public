@@ -75,9 +75,14 @@ cros check         # Build without installing; say whether this machine runs it
 cros audit         # Report inputs pinned too recently, downgrades, Debian security updates
 cros reset         # Start inactive desktop services
 cros reset --hard  # Restart desktop services (running GUI apps close)
-cros clean         # Delete generations older than 14 days, collect Nix garbage, compress and deduplicate files
+cros clean         # Delete generations older than 14 days, collect Nix garbage, compress and deduplicate files, balance btrfs chunks
 cros browse [dir]  # Open a folder in the ChromeOS browser (default: current folder)
 ```
+
+`cros clean` can run for hours the first time. It rests between steps and
+Ctrl-C loses nothing. Its balance step frees unallocated space, which btrfs needs
+to grow. `df` hardly changes, so check `sudo btrfs filesystem usage /` for
+"Device unallocated" instead.
 
 `cros sync` requires a clean `main` branch. To contribute, create a branch in
 `~/workspaces/monorepo-public`, edit, commit, and push a PR (fork if needed).
